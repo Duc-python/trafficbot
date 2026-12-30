@@ -3,11 +3,11 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer, Server } from 'http';
 import { AddressInfo } from 'net';
 import { readdir, readFile, stat } from 'fs/promises';
-import { join } from 'path';
+import { basename, join, resolve } from 'path';
 import { sessionJobSchema } from '../../domain/entities/SessionContract';
-import { ControlEvent, ControlSnapshot, CampaignJobOptions, ProfileView, LogEntry, ScheduleJobOptions } from '../../domain/control/ControlContract';
+import { ControlEvent, ControlSnapshot, CampaignJobOptions, ProfileView, LogEntry, ScheduleJobOptions, SystemAutomationStatus } from '../../domain/control/ControlContract';
 import { ControlSource, RuntimeControlSource } from './ControlState';
-import { loadControlToken, validToken, validOrigin } from './ControlAuth';
+import { controlCookieHeader, loadControlToken, tokenFromCookie, validToken, validOrigin } from './ControlAuth';
 import { campaignStore } from '../campaigns/CampaignStore';
 import { scheduleStore } from '../schedules/ScheduleStore';
 import { ScheduleRunner } from '../schedules/ScheduleRunner';
@@ -22,6 +22,7 @@ import { Config } from '../../infrastructure/config/config';
 import { CampaignRunner } from '../campaigns/CampaignRunner';
 import { campaignJob } from '../campaigns/CampaignJob';
 import { SessionTelemetry } from '../../infrastructure/monitoring/SessionTelemetry';
+import { discoverProxyImportFile, importProxiesFromFile, ProxyImportError, validateProxyImportFile, type ProxyImportResult } from '../../infrastructure/runtime/ProxyImporter';
 
 export class ControlServer {
   private server: Server;
@@ -39,11 +40,12 @@ export class ControlServer {
   private reconciler: UpdateReconciler;
   private fleetPlanner: import('../fleet/FleetUpdatePlanner').FleetUpdatePlanner | null = null;
 
-  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number } = {}) {
+  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string; automation?: () => SystemAutomationStatus; setAutoWorker?: (enabled: boolean) => Promise<boolean> | boolean; recordProxyImport?: (result: ProxyImportResult) => void } = {}) {
     this.runner = new ScheduleRunner(source, scheduleStore);
     this.campaigns = new CampaignRunner(source);
     this.reconciler = new UpdateReconciler(this.broadcast.bind(this));
     const app = express(); app.disable('x-powered-by');
+    const webDist = resolve(this.options.webDist || process.env.TRAFFICBOT_WEB_DIST || join(process.cwd(), 'web', 'dist'));
 
     // ── Security middleware ──────────────────────────────────────────
     app.use((req, res, next) => {
@@ -51,8 +53,13 @@ export class ControlServer {
       if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') || !['127.0.0.1', 'localhost'].includes(req.headers.host?.split(':')[0] || '') || !validOrigin(req.headers.origin)) { res.sendStatus(403); return; }
       if (req.headers.origin) { res.setHeader('Access-Control-Allow-Origin', req.headers.origin); res.setHeader('Vary', 'Origin'); }
       if (req.method === 'OPTIONS') { res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS'); res.sendStatus(204); return; }
+      // Static dashboard assets are public on loopback; every /api/* route requires either
+      // the Bearer token (automation) or the HttpOnly dashboard session cookie (browser).
       // Enrollment has a separate single-use capability, validated by its handler.
-      if (!(req.method === 'POST' && req.path === '/api/workers/register') && !validToken(req.headers.authorization?.replace(/^Bearer /, ''), this.token)) { res.sendStatus(401); return; }
+      const apiRoute = req.path === '/api' || req.path.startsWith('/api/');
+      const authorized = validToken(req.headers.authorization?.replace(/^Bearer /, ''), this.token)
+        || validToken(tokenFromCookie(req.headers.cookie), this.token);
+      if (apiRoute && !(req.method === 'POST' && req.path === '/api/workers/register') && !authorized) { res.sendStatus(401); return; }
       next();
     });
     app.use(express.json({ limit: '64kb' }));
@@ -68,6 +75,21 @@ export class ControlServer {
     // ── Core snapshot routes ─────────────────────────────────────────
     app.get('/api/system', async (_req, res) => { if (!this.current) await this.refresh(); res.json(this.current!.system); });
     app.get('/api/snapshot', async (_req, res) => { if (!this.current) await this.refresh(); res.json(this.current); });
+    app.post('/api/automation/auto-worker', async (req, res) => {
+      if (!this.options.setAutoWorker) { res.status(404).json({ error: 'Runtime auto-worker control is not available', detail: 'Restart the controller with AUTO_WORKER=true or use this endpoint from a controller-managed runtime' }); return; }
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body) || typeof (body as { enabled?: unknown }).enabled !== 'boolean') {
+        res.status(400).json({ error: 'Invalid request: enabled boolean required', detail: 'Body must be {"enabled": true|false}' });
+        return;
+      }
+      try {
+        const enabled = await this.options.setAutoWorker((body as { enabled: boolean }).enabled);
+        await this.refresh().catch(() => undefined);
+        res.json({ enabled });
+      } catch {
+        res.status(503).json({ error: 'Could not update local worker automation', detail: 'Check the controller logs for local worker errors' });
+      }
+    });
     for (const kind of ['workers', 'sessions', 'queues'] as const) {
       app.get(`/api/${kind}`, async (_req, res) => { if (!this.current) await this.refresh(); res.json(this.current![kind]); });
       app.get(`/api/${kind}/:id`, async (req, res) => {
@@ -529,12 +551,52 @@ export class ControlServer {
       } catch { res.status(502).json({ error: 'Proxy endpoint is unreachable' }); }
     });
 
+    app.post('/api/proxies/import-local', async (req, res) => {
+      try {
+        const body = req.body ?? {};
+        if (typeof body !== 'object' || Array.isArray(body)) { res.status(400).json({ error: 'Invalid request', detail: 'Body must be a JSON object' }); return; }
+        const fileInput = (body as { file?: unknown }).file;
+        if (fileInput !== undefined && typeof fileInput !== 'string') { res.status(400).json({ error: 'Invalid proxy file path', detail: 'file must be a local path string' }); return; }
+        let file: string;
+        if (typeof fileInput === 'string' && fileInput.trim() !== '') {
+          file = await validateProxyImportFile(fileInput);
+        } else {
+          const discovered = discoverProxyImportFile({ env: process.env });
+          if (!discovered) {
+            res.status(404).json({
+              error: 'Proxy file not found',
+              detail: 'Set PROXY_IMPORT_FILE or place proxy.txt on the Desktop, or pass {"file":"<local path>"}',
+            });
+            return;
+          }
+          file = discovered;
+        }
+        const { proxyStore } = await import('../proxies/ProxyStore');
+        const result = await importProxiesFromFile(file, { store: proxyStore });
+        this.options.recordProxyImport?.(result);
+        await this.refresh().catch(() => undefined);
+        res.json(result);
+      } catch (e) {
+        if (e instanceof ProxyImportError) {
+          res.status(400).json({ error: e.message, detail: e.message });
+        } else {
+          res.status(500).json({ error: 'Proxy import failed', detail: 'Check the controller logs for proxy import errors' });
+        }
+      }
+    });
+
     app.post('/api/proxies/bulk', async (req, res) => {
       try {
         const { proxyStore } = await import('../proxies/ProxyStore');
         const items = Array.isArray(req.body) ? req.body.map(item => proxyInput.parse(item)) : [];
+        const existing = await proxyStore.list();
+        const seen = new Set(existing.map(record => `${record.protocol}|${record.host.toLowerCase()}|${record.port}|${record.username ?? ''}`));
         let added = 0;
+        let skipped = 0;
         for (const item of items) {
+          const key = `${item.protocol}|${String(item.host).toLowerCase()}|${Number(item.port)}|${item.username ?? ''}`;
+          if (seen.has(key)) { skipped++; continue; }
+          seen.add(key);
           await proxyStore.add({
             name: item.name,
             protocol: item.protocol,
@@ -552,7 +614,7 @@ export class ControlServer {
           });
           added++;
         }
-        res.json({ added });
+        res.json({ added, skipped });
       } catch (e) {
         res.status(500).json({ error: String(e) });
       }
@@ -585,6 +647,30 @@ export class ControlServer {
       } catch { res.status(503).json({ error: 'Logs temporarily unavailable' }); }
     });
 
+    // ── Web dashboard static hosting ─────────────────────────────────
+    app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found' }); });
+    app.use(express.static(webDist, {
+      index: 'index.html', dotfiles: 'ignore', fallthrough: true,
+      setHeaders: (res, filePath) => { if (basename(filePath).toLowerCase() === 'index.html') res.setHeader('Set-Cookie', controlCookieHeader(this.token)); },
+    }));
+    app.use(async (req, res, next) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) { next(); return; }
+      if (req.method !== 'GET' && req.method !== 'HEAD') { res.status(405).json({ error: 'Method not allowed' }); return; }
+      const index = join(webDist, 'index.html');
+      try {
+        const info = await stat(index);
+        if (!info.isFile()) throw new Error('Missing index');
+        res.setHeader('Set-Cookie', controlCookieHeader(this.token));
+        res.sendFile(index);
+      } catch {
+        res.status(503).type('text/plain').send(
+          'Trafficbot web dashboard is not built.\n' +
+          'Build it with: npm --prefix web ci && npm run build:web\n' +
+          'Then reload http://127.0.0.1:' + (process.env.CONTROL_PORT || '4782') + '/\n'
+        );
+      }
+    });
+
     // ── Error handler ────────────────────────────────────────────────
     app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(400).json({ error: 'Invalid request' }); });
 
@@ -593,7 +679,8 @@ export class ControlServer {
     // ── WebSocket upgrade ────────────────────────────────────────────
     this.server.on('upgrade', (req, socket, head) => {
       const protocols = String(req.headers['sec-websocket-protocol'] || '').split(',').map(s => s.trim());
-      if (req.url !== '/events' || !validOrigin(req.headers.origin) || !validToken(protocols[1], this.token) || protocols[0] !== 'trafficbot' || !['127.0.0.1', 'localhost'].includes(req.headers.host?.split(':')[0] || '') || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
+      const wsAuthorized = validToken(protocols[1], this.token) || validToken(tokenFromCookie(req.headers.cookie), this.token);
+      if (req.url !== '/events' || !validOrigin(req.headers.origin) || !wsAuthorized || protocols[0] !== 'trafficbot' || !['127.0.0.1', 'localhost'].includes(req.headers.host?.split(':')[0] || '') || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return;
       }
       if (this.wss.clients.size >= 16) { socket.destroy(); return; }
@@ -622,6 +709,7 @@ export class ControlServer {
 
   private async collect() {
     const next = await this.source.snapshot(); if (this.stopping) next.system.status = 'stopping';
+    if (this.options.automation) next.system.automation = this.options.automation();
     const previous = this.current; this.current = next;
     
     await this.reconciler.reconcileHeartbeats(next.workers);

@@ -17,6 +17,14 @@ import { runLocalBatch } from './infrastructure/config/localBatch';
 import { proxyFilePool } from './application/proxies/ProxyFilePool';
 
 const args = process.argv.slice(2);
+const roleFlag = args.indexOf('--role');
+const requestedRole = roleFlag >= 0 ? args[roleFlag + 1] : undefined;
+if (requestedRole && ['producer', 'worker', 'both', 'local'].includes(requestedRole)) {
+  Config.BOT_ROLE = requestedRole as typeof Config.BOT_ROLE;
+} else if (!process.env.BOT_ROLE && /^trafficbot-worker/i.test(require('path').basename(process.execPath))) {
+  // Standalone worker binaries must never auto-enqueue a producer batch.
+  Config.BOT_ROLE = 'worker';
+}
 if (args[0] === 'enroll') {
   const tokenArg = args.indexOf('--token');
   const serverArg = args.indexOf('--server');
@@ -106,6 +114,7 @@ async function bootstrap(): Promise<void> {
     process.env.REDIS_URL = enrollment.redisUrl;
     Config.REDIS_URL = enrollment.redisUrl;
   }
+  if (enrollment?.role === 'worker' && !requestedRole) Config.BOT_ROLE = 'worker';
   for (let attempt = 0; ; attempt++) {
     try {
       await new Promise<void>((resolve, reject) => {

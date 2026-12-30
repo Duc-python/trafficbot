@@ -25,8 +25,8 @@ Redis contains sensitive execution payloads and must remain private. Do not expo
 ## Verification
 
 - `npm test -- --runInBand` includes campaign validation, target rotation, persisted progress, pause/resume and completion tests.
-- `npm --prefix apps/desktop test` includes editor serialization, URL validation and profile/device compatibility tests.
+- `npm --prefix web test` (when the dashboard package defines tests) covers web editor serialization, URL validation and profile/device compatibility checks.
 - `REDIS_TEST_URL=redis://127.0.0.1:26389/1 npm run test:campaigns` requires an empty disposable Redis database. It verifies a limit of two across two workers with eight execution slots, and idempotent dispatch after routing inputs change.
-- `REDIS_TEST_URL=redis://127.0.0.1:26389/2 node scripts/test-desktop-integration.cjs` runs controlled local HTTP/proxy fixtures and real browsers. It verifies target visits, pause/resume, finite completion, authenticated pool use, accurate totals and shutdown. It uses separate controller/worker data directories and refuses a nonempty database.
+- `REDIS_TEST_URL=redis://127.0.0.1:26389/2 npm run test:control` requires a disposable Redis database and verifies the control API and dashboard hosting.
 
-Windows/Linux installer verification, centralized worker log ingestion and live page-visit telemetry remain separate workstreams.
+Centralized worker log ingestion and live page-visit telemetry remain separate workstreams.

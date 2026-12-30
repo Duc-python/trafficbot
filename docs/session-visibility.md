@@ -16,9 +16,8 @@ Telemetry writes have a 500 ms deadline and capture has a 1.5 second deadline. D
 
 ```sh
 npx jest --runInBand SessionTelemetry.test.ts
-npm --prefix apps/desktop test
-# Requires an empty, disposable Redis database and a local Chrome installation:
-REDIS_TEST_URL=redis://127.0.0.1:26389/1 node scripts/test-desktop-integration.cjs
+# Requires a disposable Redis database; never point tests at production data:
+REDIS_TEST_URL=redis://127.0.0.1:26389/1 npm run test:control
 ```
 
-The integration test uses local HTTP and proxy fixtures, separate worker/controller storage, HTTP 500 failures with screenshots, cancellation and retry attempts, linked log filtering, campaign execution, and graceful shutdown. `CONTROLLER_BINARY` can point to the compiled sidecar for the same checks.
+Session visibility can also be exercised through the web dashboard session inspector once a worker is connected to Redis. The dashboard timeline covers failure screenshots, cancellation and retry attempts, and linked log filtering.

@@ -1,14 +1,15 @@
 import { WebSocket } from 'ws';
 import { get } from 'http';
-import { mkdtemp, readFile, stat } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { ControlServer } from './ControlServer';
 import { ControlSnapshot, ControlEvent } from '../../domain/control/ControlContract';
-import { loadControlToken, validOrigin, validToken } from './ControlAuth';
+import { controlCookieHeader, loadControlToken, tokenFromCookie, validOrigin, validToken } from './ControlAuth';
 import { publicUrl } from './ControlState';
 import { QueueService } from '../../infrastructure/queue/QueueService';
 import { EnrollmentService } from '../../infrastructure/worker/EnrollmentService';
+import { proxyStore } from '../proxies/ProxyStore';
 
 test('installation token is persistent, private, and compared safely', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'trafficbot-auth-'));
@@ -17,7 +18,11 @@ test('installation token is persistent, private, and compared safely', async () 
   expect(await readFile(join(directory, 'control-token'), 'utf8')).toBe(first);
   if (process.platform !== 'win32') expect((await stat(join(directory, 'control-token'))).mode & 0o777).toBe(0o600);
   expect(validToken(first, first)).toBe(true); expect(validToken('x', first)).toBe(false);
-  expect(validOrigin('https://evil.example')).toBe(false); expect(validOrigin('tauri://localhost')).toBe(true);
+  expect(validOrigin('https://evil.example')).toBe(false); expect(validOrigin('http://127.0.0.1:4782')).toBe(true);
+  expect(validOrigin('http://127.0.0.1:1420')).toBe(false);
+  expect(controlCookieHeader('abc123')).toBe('tb_control=abc123; HttpOnly; SameSite=Strict; Path=/');
+  expect(tokenFromCookie('other=1; tb_control=abc123; x=2')).toBe('abc123');
+  expect(tokenFromCookie('other=1')).toBeUndefined();
   expect(publicUrl('https://name:secret@example.com/page?token=secret#secret')).toBe('https://example.com/page');
 });
 
@@ -39,6 +44,144 @@ test('installation token is persistent, private, and compared safely', async () 
     const response = await fetch(`${url}/api/workers/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'b'.repeat(64) }) });
     expect(response.status).toBe(200); expect(consume).toHaveBeenCalledWith('b'.repeat(64));
     expect((await fetch(`${url}/api/workers`)).status).toBe(401);
+  });
+  test('exposes local automation status in system and snapshot responses', async () => {
+    const automation = {
+      autoRedis: true,
+      redisManaged: true,
+      autoWorker: true,
+      localWorker: { enabled: true, running: true, pid: 1234, restarts: 1, capacity: 2, lastExitCode: 0 },
+      proxyImport: { enabled: true, file: null, imported: 0, skipped: 0, total: 0, at: null },
+      browserOpen: false,
+    };
+    const scoped = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, automation: () => automation, intervalMs: 60000 });
+    const scopedUrl = `http://127.0.0.1:${await scoped.start(0)}`;
+    try {
+      const system = await (await fetch(`${scopedUrl}/api/system`, { headers })).json();
+      expect(system.automation).toEqual(automation);
+      expect(system.application).toBe('trafficbot');
+      expect(system.counts).toEqual(state.system.counts);
+      const snapshot = await (await fetch(`${scopedUrl}/api/snapshot`, { headers })).json();
+      expect(snapshot.system.automation).toEqual(automation);
+    } finally {
+      await scoped.stop();
+    }
+  });
+  test('supports optional runtime auto-worker toggle and returns JSON error details', async () => {
+    const setAutoWorker = jest.fn(async (enabled: boolean) => {
+      state.system.counts.workers = enabled ? 1 : 0;
+      return enabled;
+    });
+    const automation = {
+      autoRedis: true, redisManaged: false, autoWorker: false,
+      localWorker: { enabled: false, running: false, pid: null, restarts: 0, capacity: 2, lastExitCode: null },
+      proxyImport: { enabled: true, file: null, imported: 0, skipped: 0, total: 0, at: null },
+      browserOpen: false,
+    };
+    const scoped = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, automation: () => automation, setAutoWorker, intervalMs: 60000 });
+    const scopedUrl = `http://127.0.0.1:${await scoped.start(0)}`;
+    try {
+      expect((await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) })).status).toBe(401);
+      const invalid = await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: 'yes' }) });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
+      const enabled = await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+      expect(enabled.status).toBe(200);
+      expect(await enabled.json()).toEqual({ enabled: true });
+      expect(setAutoWorker).toHaveBeenCalledWith(true);
+      expect((await (await fetch(`${scopedUrl}/api/system`, { headers })).json()).counts.workers).toBe(1);
+      const disabled = await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
+      expect(await disabled.json()).toEqual({ enabled: false });
+      expect((await (await fetch(`${scopedUrl}/api/system`, { headers })).json()).counts.workers).toBe(0);
+      const missing = await fetch(`${url}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
+      const badImport = await fetch(`${url}/api/proxies/import-local`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ file: 42 }) });
+      expect(await badImport.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
+    } finally {
+      await scoped.stop();
+    }
+  });
+  test('updates automation proxyImport after manual import-local', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'trafficbot-proxy-status-'));
+    const file = join(dir, 'proxy.txt');
+    await writeFile(file, '1.2.3.4:8080\nbad-line\n');
+    const records: any[] = [];
+    jest.spyOn(proxyStore, 'list').mockImplementation(async () => records.map(({ password: _password, ...record }) => record));
+    jest.spyOn(proxyStore, 'add').mockImplementation(async record => {
+      const saved = { ...record, id: `proxy-${records.length + 1}` };
+      records.push(saved);
+      return saved as any;
+    });
+    let automation: any = {
+      autoRedis: true, redisManaged: true, autoWorker: true,
+      localWorker: { enabled: true, running: true, pid: 100, restarts: 0, capacity: 2, lastExitCode: null },
+      proxyImport: { enabled: true, file: null, imported: 0, skipped: 0, total: 0, at: null },
+      browserOpen: false,
+    };
+    const recordProxyImport = jest.fn((result: { source: string; imported: number; skipped: number; total: number }) => {
+      automation = {
+        ...automation,
+        proxyImport: { enabled: true, file: result.source, imported: result.imported, skipped: result.skipped, total: result.total, at: new Date().toISOString() },
+      };
+    });
+    const scoped = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, automation: () => automation, recordProxyImport, intervalMs: 60000 });
+    const scopedUrl = `http://127.0.0.1:${await scoped.start(0)}`;
+    try {
+      const response = await fetch(`${scopedUrl}/api/proxies/import-local`, {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ file }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ imported: 1, skipped: 1, total: 2, source: file });
+      expect(recordProxyImport).toHaveBeenCalledWith({ imported: 1, skipped: 1, total: 2, source: file });
+      const system = await (await fetch(`${scopedUrl}/api/system`, { headers })).json();
+      expect(system.automation.proxyImport).toMatchObject({ enabled: true, file, imported: 1, skipped: 1, total: 2 });
+      expect(system.automation.proxyImport.at).toEqual(expect.any(String));
+    } finally {
+      await scoped.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  test('imports local proxy files idempotently and rejects invalid paths', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'trafficbot-proxy-api-'));
+    const file = join(dir, 'proxy.txt');
+    await writeFile(file, '1.2.3.4:8080\n5.6.7.8:3128:user:pass\nbad-line\n');
+    const records: any[] = [];
+    jest.spyOn(proxyStore, 'list').mockImplementation(async () => records.map(({ password: _password, ...record }) => record));
+    jest.spyOn(proxyStore, 'add').mockImplementation(async record => {
+      const saved = { ...record, id: `proxy-${records.length + 1}` };
+      records.push(saved);
+      return saved as any;
+    });
+    const importLocal = (body?: unknown) => fetch(`${url}/api/proxies/import-local`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    try {
+      expect((await fetch(`${url}/api/proxies/import-local`, { method: 'POST' })).status).toBe(401);
+      const first = await importLocal({ file });
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ imported: 2, skipped: 1, total: 3, source: file });
+      const second = await importLocal({ file });
+      expect(await second.json()).toEqual({ imported: 0, skipped: 3, total: 3, source: file });
+      const bulk = await fetch(`${url}/api/proxies/bulk`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify([
+          { protocol: 'http', host: '1.2.3.4', port: 8080 },
+          { protocol: 'http', host: '9.9.9.9', port: 80, username: 'u2', password: 'p2' },
+        ]),
+      });
+      expect(bulk.status).toBe(200);
+      expect(await bulk.json()).toEqual({ added: 1, skipped: 1 });
+      expect((await importLocal({ file: 'http://example.com/proxy.txt' })).status).toBe(400);
+      expect((await importLocal({ file: dir })).status).toBe(400);
+      expect((await importLocal({ file: join(dir, 'missing.txt') })).status).toBe(400);
+      expect((await importLocal({ file: 42 })).status).toBe(400);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   test('settings reject arbitrary keys and profile deletion rejects traversal', async () => {
     expect((await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeOptions: '--inspect' }) })).status).toBe(400);
@@ -84,5 +227,108 @@ test('installation token is persistent, private, and compared safely', async () 
   test('rejects an unauthenticated WebSocket', async () => {
     const ws = new WebSocket(url.replace('http:', 'ws:') + '/events');
     await expect(new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); })).rejects.toThrow('401');
+  });
+  test('accepts dashboard loopback origins and CONTROL_WEB_ORIGINS overrides', async () => {
+    const previousPort = process.env.CONTROL_PORT;
+    const previousOrigins = process.env.CONTROL_WEB_ORIGINS;
+    try {
+      delete process.env.CONTROL_PORT;
+      delete process.env.CONTROL_WEB_ORIGINS;
+      expect(validOrigin('http://127.0.0.1:4782')).toBe(true);
+      expect(validOrigin('http://localhost:4782')).toBe(true);
+      expect(validOrigin('http://127.0.0.1:5173')).toBe(true);
+      expect(validOrigin('http://localhost:5173')).toBe(true);
+      expect(validOrigin('http://127.0.0.1:1420')).toBe(false);
+      process.env.CONTROL_PORT = '5000';
+      expect(validOrigin('http://127.0.0.1:5000')).toBe(true);
+      process.env.CONTROL_WEB_ORIGINS = 'http://127.0.0.1:5173, javascript:alert(1)';
+      expect(validOrigin('http://127.0.0.1:5173')).toBe(true);
+      expect(validOrigin('javascript:alert(1)')).toBe(false);
+      expect((await fetch(`${url}/api/system`, { headers: { ...headers, Origin: 'http://127.0.0.1:4782' } })).status).toBe(200);
+      expect((await fetch(`${url}/api/system`, { headers: { ...headers, Origin: 'http://127.0.0.1:1420' } })).status).toBe(403);
+    } finally {
+      if (previousPort === undefined) delete process.env.CONTROL_PORT; else process.env.CONTROL_PORT = previousPort;
+      if (previousOrigins === undefined) delete process.env.CONTROL_WEB_ORIGINS; else process.env.CONTROL_WEB_ORIGINS = previousOrigins;
+    }
+  });
+  test('serves built dashboard assets and SPA fallback while guarding the API', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'trafficbot-web-'));
+    await mkdir(join(directory, 'assets'), { recursive: true });
+    await writeFile(join(directory, 'index.html'), '<!doctype html><div id="root">dashboard shell</div>');
+    await writeFile(join(directory, 'assets', 'app.js'), 'console.log("dashboard bundle");');
+    const webServer = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, shutdown, intervalMs: 60000, webDist: directory });
+    try {
+      const webUrl = `http://127.0.0.1:${await webServer.start(0)}`;
+      const root = await fetch(`${webUrl}/`);
+      expect(root.status).toBe(200);
+      expect(await root.text()).toContain('dashboard shell');
+      const asset = await fetch(`${webUrl}/assets/app.js`);
+      expect(asset.status).toBe(200);
+      expect(await asset.text()).toContain('dashboard bundle');
+      const route = await fetch(`${webUrl}/campaigns/123?tab=runs`);
+      expect(route.status).toBe(200);
+      expect(await route.text()).toContain('dashboard shell');
+      expect((await fetch(`${webUrl}/api/system`)).status).toBe(401);
+      expect((await fetch(`${webUrl}/api/system`, { headers })).status).toBe(200);
+      expect((await fetch(`${webUrl}/api/unknown`, { headers })).status).toBe(404);
+      expect(await (await fetch(`${webUrl}/..%2f..%2fpackage.json`)).text()).not.toContain('"name"');
+    } finally {
+      await webServer.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  test('explains how to build the dashboard when web/dist is missing', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'trafficbot-web-empty-'));
+    const webServer = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, shutdown, intervalMs: 60000, webDist: directory });
+    try {
+      const webUrl = `http://127.0.0.1:${await webServer.start(0)}`;
+      const response = await fetch(`${webUrl}/`);
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(text).toContain('web dashboard is not built');
+      expect(text).toContain('build:web');
+    } finally {
+      await webServer.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  test('sets an HttpOnly loopback session cookie and accepts cookie or Bearer auth', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'trafficbot-web-cookie-'));
+    await mkdir(join(directory, 'assets'), { recursive: true });
+    await writeFile(join(directory, 'index.html'), '<!doctype html><div id="root">cookie dashboard</div>');
+    await writeFile(join(directory, 'assets', 'app.js'), 'console.log("cookie bundle");');
+    const webServer = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, shutdown, intervalMs: 60000, webDist: directory });
+    try {
+      const webUrl = `http://127.0.0.1:${await webServer.start(0)}`;
+      const blockedPage = await fetch(`${webUrl}/`, { headers: { Origin: 'https://evil.example' } });
+      expect(blockedPage.status).toBe(403);
+      expect(blockedPage.headers.get('set-cookie')).toBeNull();
+      const root = await fetch(`${webUrl}/`);
+      expect(root.status).toBe(200);
+      const setCookie = root.headers.get('set-cookie') || '';
+      expect(setCookie).toBe(`tb_control=${token}; HttpOnly; SameSite=Strict; Path=/`);
+      const cookie = setCookie.split(';')[0];
+      const spa = await fetch(`${webUrl}/campaigns/42`);
+      expect(spa.status).toBe(200);
+      expect(spa.headers.get('set-cookie')).toContain(`tb_control=${token}`);
+      const asset = await fetch(`${webUrl}/assets/app.js`);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get('set-cookie')).toBeNull();
+      expect((await fetch(`${webUrl}/api/system`)).status).toBe(401);
+      expect((await fetch(`${webUrl}/api/system`, { headers: { Cookie: 'tb_control=' + 'b'.repeat(64) } })).status).toBe(401);
+      expect((await fetch(`${webUrl}/api/system`, { headers: { Cookie: cookie } })).status).toBe(200);
+      expect((await fetch(`${webUrl}/api/system`, { headers })).status).toBe(200);
+      expect((await fetch(`${webUrl}/api/system`, { headers: { Cookie: cookie, Origin: 'http://127.0.0.1:4782' } })).status).toBe(200);
+      const hostile = await fetch(`${webUrl}/api/settings`, { method: 'PATCH', headers: { Cookie: cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: JSON.stringify({ logLevel: 'debug' }) });
+      expect(hostile.status).toBe(403);
+      const events: ControlEvent[] = [];
+      const ws = new WebSocket(webUrl.replace('http:', 'ws:') + '/events', ['trafficbot'], { headers: { Cookie: cookie } });
+      await new Promise<void>((resolve, reject) => { ws.on('error', reject); ws.on('message', raw => { events.push(JSON.parse(raw.toString())); resolve(); }); });
+      expect(events[0].type).toBe('snapshot');
+      ws.close();
+    } finally {
+      await webServer.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
