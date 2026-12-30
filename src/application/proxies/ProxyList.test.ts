@@ -38,6 +38,14 @@ describe('parseProxyLine', () => {
     }
   });
 
+  it('accepts a UTF-8 BOM at the start of the file or first line', () => {
+    expect(parseProxyLine('\uFEFFproxy.example.com:8080')).toEqual({ protocol: 'http', host: 'proxy.example.com', port: 8080, username: undefined, password: undefined });
+    expect(parseProxyLine('\uFEFFproxy.example.com:8080:user:secret')).toEqual({ protocol: 'http', host: 'proxy.example.com', port: 8080, username: 'user', password: 'secret' });
+    const result = parseProxyList('\uFEFF# comment\n\uFEFFproxy.example.com:8080\n');
+    expect(result.proxies).toHaveLength(1);
+    expect(result.invalidLines).toBe(0);
+  });
+
   it('skips comments and counts invalid and duplicate lines', () => {
     const result = parseProxyList([
       '',

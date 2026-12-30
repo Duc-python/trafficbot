@@ -79,6 +79,44 @@ describe('ProxyFilePool', () => {
     }
   });
 
+  it('runs a fresh sweep when healthCheck is called again after completion', async () => {
+    await writeFile(file, '127.0.0.1:8080\n127.0.0.1:8081\n');
+    let checks = 0;
+    const pool = new ProxyFilePool({
+      filePath: file,
+      healthCheck: true,
+      check: async () => { checks++; return { reachable: true, latencyMs: 1 }; },
+    });
+    const first = await pool.healthCheck();
+    expect(first.total).toBe(2);
+    expect(checks).toBe(2);
+    const second = await pool.healthCheck();
+    expect(second.total).toBe(2);
+    expect(checks).toBe(4);
+    expect(await pool.waitForHealthCheck()).toMatchObject({ total: 2, reachable: 2 });
+  });
+
+  it('does not let a stale sweep overwrite health reported by a live session', async () => {
+    await writeFile(file, '127.0.0.1:8080\n');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pool = new ProxyFilePool({
+      filePath: file,
+      healthCheck: false,
+      check: async () => { await gate; return { reachable: false }; },
+    });
+    const [record] = await pool.records();
+    const sweep = pool.healthCheck();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    pool.reportFailure(record.id);
+    pool.reportFailure(record.id);
+    expect(record.status).toBe('degraded');
+    release();
+    await sweep;
+    expect(record.status).toBe('degraded');
+    expect(record.consecutiveFailures).toBe(2);
+  });
+
   it('degrades and recovers in-memory health from session outcomes', async () => {
     await writeFile(file, '127.0.0.1:8080\n');
     const pool = new ProxyFilePool({ filePath: file, healthCheck: false });

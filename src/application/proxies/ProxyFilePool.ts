@@ -28,7 +28,9 @@ interface LoadedFilePool {
   passwords: Map<string, string>;
   invalidLines: number;
   duplicateLines: number;
+  revisions: Map<string, number>;
   sweep?: Promise<ProxyHealthSummary>;
+  lastSummary?: ProxyHealthSummary;
 }
 
 function stableProxyId(proxy: ParsedProxy): string {
@@ -85,14 +87,30 @@ export class ProxyFilePool {
     };
   }
 
+  private touch(state: LoadedFilePool, id: string): void {
+    state.revisions.set(id, (state.revisions.get(id) ?? 0) + 1);
+  }
+
+  private startSweep(state: LoadedFilePool): Promise<ProxyHealthSummary> {
+    if (state.sweep) return state.sweep;
+    const sweep = this.runHealthCheck(state)
+      .then(summary => { state.lastSummary = summary; return summary; })
+      .finally(() => { if (state.sweep === sweep) state.sweep = undefined; });
+    state.sweep = sweep;
+    return sweep;
+  }
+
+  /** Runs a fresh sweep when the previous one has settled; concurrent callers share the in-flight sweep. */
   async healthCheck(): Promise<ProxyHealthSummary> {
     const state = await this.ensureLoaded();
-    if (!state.sweep) state.sweep = this.runHealthCheck(state);
-    return state.sweep;
+    return this.startSweep(state);
   }
 
   private async runHealthCheck(state: LoadedFilePool): Promise<ProxyHealthSummary> {
     const startedAt = Date.now();
+    // Snapshot per-proxy revisions so a live session update made during the
+    // sweep is never overwritten by a stale probe result.
+    const startedRevisions = new Map(state.records.map(record => [record.id, state.revisions.get(record.id) ?? 0]));
     const targets = state.records.map(record => ({ id: record.id, host: record.host, port: record.port }));
     const results = await checkProxiesConcurrently(targets, {
       timeoutMs: this.options.timeoutMs ?? Config.PROXY_HEALTH_TIMEOUT_MS,
@@ -101,11 +119,13 @@ export class ProxyFilePool {
     });
     let reachable = 0;
     for (const result of results) {
+      if (result.reachable) reachable++;
       const record = state.byId.get(result.target.id);
       if (!record) continue;
+      if ((state.revisions.get(record.id) ?? 0) !== startedRevisions.get(record.id)) continue;
+      this.touch(state, record.id);
       record.lastCheckedAt = new Date().toISOString();
       if (result.reachable) {
-        reachable++;
         record.status = 'healthy';
         record.consecutiveFailures = 0;
         if (result.latencyMs !== undefined) record.latencyMs = result.latencyMs;
@@ -125,8 +145,10 @@ export class ProxyFilePool {
   }
 
   reportSuccess(id: string): boolean {
-    const record = this.loaded?.byId.get(id);
-    if (!record) return false;
+    const state = this.loaded;
+    const record = state?.byId.get(id);
+    if (!state || !record) return false;
+    this.touch(state, id);
     record.status = 'healthy';
     record.consecutiveFailures = 0;
     record.lastCheckedAt = new Date().toISOString();
@@ -135,8 +157,10 @@ export class ProxyFilePool {
   }
 
   reportFailure(id: string): boolean {
-    const record = this.loaded?.byId.get(id);
-    if (!record) return false;
+    const state = this.loaded;
+    const record = state?.byId.get(id);
+    if (!state || !record) return false;
+    this.touch(state, id);
     record.consecutiveFailures++;
     record.lastCheckedAt = new Date().toISOString();
     record.successRate = record.successRate !== undefined ? record.successRate * 0.9 : 0;
@@ -145,9 +169,11 @@ export class ProxyFilePool {
     return true;
   }
 
-  /** Waits for the lazily started health sweep (useful for shutdown and tests). */
+  /** Waits for the in-flight sweep, or returns the last completed summary. */
   async waitForHealthCheck(): Promise<ProxyHealthSummary | undefined> {
-    return this.loaded?.sweep;
+    const state = this.loaded;
+    if (!state) return undefined;
+    return state.sweep ?? (state.lastSummary ? Promise.resolve(state.lastSummary) : undefined);
   }
 
   private async ensureLoaded(): Promise<LoadedFilePool> {
@@ -186,6 +212,7 @@ export class ProxyFilePool {
       passwords,
       invalidLines: parsed.invalidLines,
       duplicateLines: parsed.duplicateLines,
+      revisions: new Map(),
     };
     // Avoid caching a partially initialized state if another caller awaits concurrently.
     this.loaded = state;
@@ -197,8 +224,7 @@ export class ProxyFilePool {
     });
     const healthCheckEnabled = this.options.healthCheck ?? Config.PROXY_HEALTHCHECK;
     if (healthCheckEnabled && records.length > 0) {
-      state.sweep = this.runHealthCheck(state);
-      void state.sweep.catch(error => logger.warn('Proxy list health check failed', { error: error instanceof Error ? error.message : 'unknown' }));
+      void this.startSweep(state).catch(error => logger.warn('Proxy list health check failed', { error: error instanceof Error ? error.message : 'unknown' }));
     }
     return state;
   }

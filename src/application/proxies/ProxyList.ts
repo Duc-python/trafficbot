@@ -36,7 +36,7 @@ function safeDecode(value: string): string {
  * scheme://host:port:user:pass (use percent-encoding for special characters).
  */
 export function parseProxyLine(line: string): ParsedProxy | undefined {
-  const value = line.trim();
+  const value = line.replace(/^\uFEFF+/, '').trim();
   if (!value || value.startsWith('#') || value.length > MAX_PROXY_LINE_LENGTH) return undefined;
 
   let remainder = value;
