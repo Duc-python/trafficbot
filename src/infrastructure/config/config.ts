@@ -23,6 +23,10 @@ export const ConfigSchema = z.object({
   PROXY_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   PROXY_USER: z.string().optional(),
   PROXY_PASS: z.string().optional(),
+  PROXY_LIST_FILE: z.string().optional(),
+  PROXY_HEALTHCHECK: z.preprocess((a) => a === 'true' || a === '1' || a === true, z.boolean()).default(true),
+  PROXY_HEALTH_TIMEOUT_MS: z.coerce.number().int().min(50).max(60000).default(3000),
+  PROXY_HEALTH_CONCURRENCY: z.coerce.number().int().min(1).max(1024).default(50),
   SESSION_TIME: z.coerce.string().default('3').refine(value => value === 'random' || (value.trim() !== '' && Number.isFinite(Number(value)) && Number(value) > 0), 'Expected finite positive minutes or random'),
   LOCAL_FALLBACK: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),
   REDIS_READY_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
@@ -56,7 +60,7 @@ export const ConfigSchema = z.object({
 });
 
 export function parseConfig(env: Record<string, unknown>) {
-  const optionalBlank = new Set(['URL', 'PROXY_URL', 'PROXY_PORT', 'PROXY_USER', 'PROXY_PASS', 'SEARCH_TARGET_VALUE', 'PROXY_LOCATION_URL']);
+  const optionalBlank = new Set(['URL', 'PROXY_URL', 'PROXY_PORT', 'PROXY_USER', 'PROXY_PASS', 'PROXY_LIST_FILE', 'SEARCH_TARGET_VALUE', 'PROXY_LOCATION_URL']);
   const normalized = Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== '' || !optionalBlank.has(key)));
   return ConfigSchema.parse({ ...normalized, DEFAULT_URL: normalized.URL || normalized.DEFAULT_URL });
 }

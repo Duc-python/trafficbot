@@ -28,6 +28,14 @@ describe('Production configuration and payload contract', () => {
     expect(parseConfig({ PROXY_URL: 'https://proxy', PROXY_PORT: '443' }).PROXY_PORT).toBe(443);
     expect(proxyServer({ host: 'socks5://proxy', port: 9050 })).toBe('socks5://proxy:9050');
   });
+  test('proxy list file and health-check bounds', () => {
+    const config = parseConfig({ PROXY_LIST_FILE: 'C:\\fixtures\\proxy.txt', PROXY_HEALTH_CONCURRENCY: '32', PROXY_HEALTH_TIMEOUT_MS: '750', PROXY_HEALTHCHECK: 'false' });
+    expect(config).toMatchObject({ PROXY_LIST_FILE: 'C:\\fixtures\\proxy.txt', PROXY_HEALTH_CONCURRENCY: 32, PROXY_HEALTH_TIMEOUT_MS: 750, PROXY_HEALTHCHECK: false });
+    expect(parseConfig({ PROXY_LIST_FILE: '' })).toMatchObject({ PROXY_HEALTHCHECK: true, PROXY_HEALTH_CONCURRENCY: 50, PROXY_HEALTH_TIMEOUT_MS: 3000 });
+    expect(parseConfig({ PROXY_LIST_FILE: '' }).PROXY_LIST_FILE).toBeUndefined();
+    expect(() => parseConfig({ PROXY_HEALTH_CONCURRENCY: '0' })).toThrow();
+    expect(() => parseConfig({ PROXY_HEALTH_TIMEOUT_MS: '10' })).toThrow();
+  });
   test('geography matching requires proxy lookup and explicit permission policy', () => {
     expect(() => parseConfig({ MATCH_GEOLOCATION: 'true' })).toThrow();
     expect(() => parseConfig({ GRANT_GEOLOCATION: 'true' })).toThrow();

@@ -10,6 +10,10 @@ import { ReputationService } from '../../infrastructure/monitoring/ReputationSer
 import { BehaviorFactory } from './behaviors/BehaviorFactory';
 import { SessionTelemetry } from '../../infrastructure/monitoring/SessionTelemetry';
 import { deadline } from '../../infrastructure/lifecycle/deadline';
+import { ReferrerService } from '../../infrastructure/browser/ReferrerService';
+
+const referrerService = new ReferrerService(logger);
+const SEARCH_ORIGINS = ['https://www.google.com', 'https://www.bing.com', 'https://duckduckgo.com'];
 
 export class TrafficOrchestrator {
   constructor(private engine: BrowserEngine) {}
@@ -33,9 +37,6 @@ export class TrafficOrchestrator {
       // Check Proxy Reputation (Optional/Async)
       ReputationService.checkIP(Config.EXTERNAL_IP_CHECK, config.proxy?.server).catch((e: Error) => logger.debug('IP check deferred', { e }));
 
-      const { ReferrerService } = require('../../infrastructure/browser/ReferrerService');
-      const referrerService = new ReferrerService(logger);
-
       await this.engine.init({
         proxy: config.proxy,
         userDataDir: config.userDataDir,
@@ -44,7 +45,7 @@ export class TrafficOrchestrator {
         proxyLocationEndpoint: Config.MATCH_GEOLOCATION ? Config.PROXY_LOCATION_URL : undefined,
         grantGeolocation: Config.GRANT_GEOLOCATION,
         allowedOrigin: new URL(config.url).origin,
-        searchOrigins: Config.ORGANIC_SEARCH ? ['https://www.google.com', 'https://www.bing.com', 'https://duckduckgo.com'] : []
+        searchOrigins: Config.ORGANIC_SEARCH ? SEARCH_ORIGINS : []
       });
       const viewport = this.engine.getProfile().viewport;
       await SessionTelemetry.event('browser_started', 'Browser launched with the assigned profile.');

@@ -133,6 +133,7 @@ Accepted line formats (blank lines and lines starting with `#` are ignored):
 
 ```text
 host:port
+host:port:user:pass
 user:pass@host:port
 http://host:port
 https://user:pass@host:port
@@ -143,7 +144,7 @@ socks5://user:pass@host:port
 
 The scheme defaults to `http`; `http`, `https` and `socks5` are supported. Percent-encode special characters in credentials (`user:p%40ss@host:port`). Invalid and duplicate lines are skipped and reported only as counts in the worker log; file contents and credentials are never logged.
 
-With `PROXY_HEALTHCHECK=true` (the default), loading the file runs one TCP connectivity sweep with `PROXY_HEALTH_TIMEOUT_MS` (default `1500`, range 50–60000) per endpoint and `PROXY_HEALTH_CONCURRENCY` (default `128`, range 1–1024) parallel checks. The probe opens a TCP connection only, does not send credentials, and therefore checks reachability rather than proxy authentication. Unreachable entries are marked `unavailable` and skipped. During execution the allocator prefers the proxy with the fewest active leases, then the least recently used one, so sequential sessions rotate through the pool. A successful session marks its proxy `healthy`; two consecutive failures mark it `degraded` (still used), and five mark it `unavailable`. Unavailable entries remain excluded until the worker restarts or the pool is reloaded; health checks are not repeated periodically. Set `PROXY_HEALTHCHECK=false` to skip the sweep, for example when proxies require authentication or raw TCP probes are undesired. If no entry is available, allocation fails with `Configured proxy list has no available proxies`.
+With `PROXY_HEALTHCHECK=true` (the default), loading the file runs one TCP connectivity sweep with `PROXY_HEALTH_TIMEOUT_MS` (default `3000`, range 50–60000) per endpoint and `PROXY_HEALTH_CONCURRENCY` (default `50`, range 1–1024) parallel checks. The probe opens a TCP connection only, does not send credentials, and therefore checks reachability rather than proxy authentication. Unreachable entries are marked `unavailable` and skipped. During execution the allocator prefers the proxy with the fewest active leases, then the least recently used one, so sequential sessions rotate through the pool. A successful session marks its proxy `healthy`; two consecutive failures mark it `degraded` (still used), and five mark it `unavailable`. Unavailable entries remain excluded until the worker restarts or the pool is reloaded; health checks are not repeated periodically. Set `PROXY_HEALTHCHECK=false` to skip the sweep, for example when proxies require authentication or raw TCP probes are undesired. If no entry is available, allocation fails with `Configured proxy list has no available proxies`.
 
 See `docs/example-hentaix.env` for a complete example configuration using a local proxy file.
 
@@ -234,10 +235,10 @@ _Browser integration tests require an installed browser and its system libraries
 | `SESSIONS_DATA_DIR`   | `./sessions`               | Directory to store persistent browser profiles.    |
 | `PROXY_URL`           | -                          | Proxy server address (e.g., `socks5://127.0.0.1`). |
 | `PROXY_PORT`          | -                          | Proxy server port (e.g., `9050`).                  |
-| `PROXY_LIST_FILE`     | -                          | Path to a proxy list file (`host:port`, `user:pass@host:port`, or with `http`/`https`/`socks5` scheme). Takes precedence over the stored proxy catalogue. |
+| `PROXY_LIST_FILE`     | -                          | Path to a proxy list file (`host:port`, `host:port:user:pass`, `user:pass@host:port`, or with `http`/`https`/`socks5` scheme). Takes precedence over the stored proxy catalogue. |
 | `PROXY_HEALTHCHECK`   | `true`                     | Run a TCP reachability sweep when the proxy file is loaded. |
-| `PROXY_HEALTH_TIMEOUT_MS` | `1500`                 | Per-proxy timeout for the sweep (50–60000 ms).     |
-| `PROXY_HEALTH_CONCURRENCY` | `128`                 | Parallel probes during the sweep (1–1024).         |
+| `PROXY_HEALTH_TIMEOUT_MS` | `3000`                 | Per-proxy timeout for the sweep (50–60000 ms).     |
+| `PROXY_HEALTH_CONCURRENCY` | `50`                 | Parallel probes during the sweep (1–1024).         |
 | `BOT_ROLE`            | `both`                     | Execution role (`local`, `producer`, `worker`, `both`).     |
 | `REDIS_URL`           | `redis://127.0.0.1:6379`   | Redis connection URL for distributed queue.        |
 | `LOCAL_FALLBACK` | `false` | Allow only `both` to run locally if Redis is unavailable at startup; forced off by Compose. |

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, readdir, writeFile, unlink } from 'fs/promises';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { ProxyRecord } from '../../domain/control/ProxyContract';
@@ -6,6 +6,7 @@ import { encryptionService } from '../../infrastructure/security/EncryptionServi
 
 export class ProxyStore {
   private dir: string;
+  private ensured = false;
 
   constructor(dataDir: string = process.env.SESSIONS_DATA_DIR || './sessions') {
     this.dir = join(dataDir, 'proxies');
@@ -17,24 +18,23 @@ export class ProxyStore {
   }
 
   async ensureDir(): Promise<void> {
+    if (this.ensured) return;
     await mkdir(this.dir, { recursive: true });
+    this.ensured = true;
   }
 
   async list(): Promise<ProxyRecord[]> {
     await this.ensureDir();
-    const { readdir } = await import('fs/promises');
-    const names = await readdir(this.dir).catch(() => [] as string[]);
-    const records: ProxyRecord[] = [];
-    for (const name of names) {
-      if (!name.endsWith('.json')) continue;
+    const names = (await readdir(this.dir).catch(() => [] as string[])).filter(name => name.endsWith('.json'));
+    const records = await Promise.all(names.map(async name => {
       try {
         const raw = await readFile(join(this.dir, name), 'utf8');
-        records.push(JSON.parse(raw));
+        return JSON.parse(raw) as ProxyRecord;
       } catch {
-        // skip corrupt
+        return undefined;
       }
-    }
-    return records;
+    }));
+    return records.filter((record): record is ProxyRecord => record !== undefined);
   }
 
   async get(id: string): Promise<ProxyRecord | undefined> {
@@ -53,13 +53,12 @@ export class ProxyStore {
 
   async add(record: Omit<ProxyRecord, 'id' | 'passwordEncrypted'> & { password?: string }): Promise<ProxyRecord> {
     const id = randomUUID();
+    const { password, ...fields } = record;
     const newRecord: ProxyRecord = {
-      ...record,
+      ...fields,
       id,
-      passwordEncrypted: record.password ? encryptionService.encrypt(record.password) : undefined,
+      passwordEncrypted: password ? encryptionService.encrypt(password) : undefined,
     };
-    // @ts-ignore
-    delete newRecord.password;
     await this.save(newRecord);
     return newRecord;
   }
@@ -68,18 +67,12 @@ export class ProxyStore {
     const record = await this.get(id);
     if (!record) return undefined;
 
-    if (updates.password !== undefined) {
-      if (updates.password === '') {
-         record.passwordEncrypted = undefined;
-      } else {
-         record.passwordEncrypted = encryptionService.encrypt(updates.password);
-      }
+    const { password, ...changes } = updates;
+    if (password !== undefined) {
+      record.passwordEncrypted = password === '' ? undefined : encryptionService.encrypt(password);
     }
+    Object.assign(record, changes);
 
-    Object.assign(record, updates);
-    // @ts-ignore
-    delete record.password;
-    
     await this.save(record);
     return record;
   }
@@ -93,7 +86,6 @@ export class ProxyStore {
 
   async delete(id: string): Promise<boolean> {
     try {
-      const { unlink } = await import('fs/promises');
       await unlink(this.filePath(id));
       return true;
     } catch {
