@@ -32,8 +32,19 @@ export function useControl(connection: Connection | null) {
       socket.onmessage = message => {
         try {
           const event = JSON.parse(message.data) as ControlEvent
+          const key = ['snapshot', connection!.baseUrl, connection!.token]
           if (event.type === 'snapshot') {
-            client.setQueryData(['snapshot', connection!.baseUrl, connection!.token], event.data as ControlSnapshot)
+            client.setQueryData(key, event.data as ControlSnapshot)
+          } else if (event.type === 'system.updated') {
+            client.setQueryData<ControlSnapshot>(key, current => current ? { ...current, system: event.system } : current)
+          } else if (event.type === 'worker.updated') {
+            client.setQueryData<ControlSnapshot>(key, current => {
+              if (!current) return current
+              const exists = current.workers.some(w => w.id === event.worker.id)
+              return { ...current, workers: exists ? current.workers.map(w => w.id === event.worker.id ? event.worker : w) : [...current.workers, event.worker] }
+            })
+          } else if (event.type === 'worker.offline') {
+            client.setQueryData<ControlSnapshot>(key, current => current ? { ...current, workers: current.workers.filter(w => w.id !== event.workerId) } : current)
           }
         } catch { socket?.close() }
       }

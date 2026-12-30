@@ -1529,3 +1529,58 @@ code { font-family: ui-monospace, "SF Mono", monospace; font-size: 11px; backgro
   .top-bar { padding: 12px 16px; }
   .page-heading { flex-direction: column; align-items: flex-start; gap: 10px; }
 }
+
+/* ═══════════════════════════════════════════════════════════
+   SMART SETUP, QUICK START & AUTOMATION
+   ═══════════════════════════════════════════════════════════ */
+.spin { animation: tb-spin 1s linear infinite; }
+@keyframes tb-spin { to { transform: rotate(360deg); } }
+.btn-sm { padding: 5px 10px; font-size: 11px; gap: 5px; }
+.task-icon.warn { color: var(--amber); }
+
+.setup-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+.setup-progress { min-width: 160px; flex: 0 1 200px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.setup-progress .progress-bar-wrap { width: 100%; }
+.setup-steps { gap: 0; }
+.setup-step { align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
+.setup-step:last-child { border-bottom: 0; }
+.setup-step .task-icon { flex-shrink: 0; margin-top: 1px; }
+.onboarding-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.onboarding-step-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.onboarding-step-heading strong { font-size: 13px; font-weight: 600; }
+.onboarding-step-detail { font-size: 12px; color: var(--text-dim); line-height: 1.5; display: flex; flex-direction: column; gap: 6px; }
+.onboarding-step-action, .onboarding-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+.setup-status { font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--elevated); color: var(--muted); border: 1px solid var(--line); }
+.setup-status-done { color: var(--green); background: var(--green-bg); border-color: transparent; }
+.setup-status-pending { color: var(--amber); background: var(--amber-bg); border-color: transparent; }
+.setup-status-error { color: var(--red); background: var(--red-bg); border-color: transparent; }
+.setup-step-done .onboarding-step-heading strong { color: var(--text-dim); }
+.setup-inline-note { font-size: 12px; padding: 6px 9px; border-radius: 6px; background: var(--elevated); color: var(--text-dim); }
+.setup-inline-note.success { background: var(--green-bg); color: var(--green); }
+.setup-inline-note.error { background: var(--red-bg); color: var(--red); }
+
+.quick-start-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; }
+.quick-start-lead { font-size: 12px; color: var(--text-dim); }
+.quick-start-status { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 7px; background: var(--amber-bg); color: var(--amber); font-size: 12px; line-height: 1.45; }
+.quick-start-status.ready { background: var(--green-bg); color: var(--green); align-items: center; }
+.quick-start-status svg { flex-shrink: 0; margin-top: 1px; }
+.quick-start-error { margin-bottom: 0; padding: 10px 12px; }
+.quick-start-form { display: flex; flex-direction: column; gap: 12px; }
+.quick-start-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.quick-start-proxy-note { font-size: 11px; line-height: 1.45; }
+.quick-start-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .quick-start-grid { grid-template-columns: 1fr; }
+  .setup-progress { align-items: flex-start; }
+}
+
+.automation-body { display: flex; flex-direction: column; }
+.automation-banner { padding: 12px 16px 0; display: flex; flex-direction: column; gap: 8px; }
+.automation-note { margin-bottom: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; font-size: 12px; }
+.automation-inline-note { font-size: 11px; color: var(--text-dim); }
+.automation-row { padding: 11px 16px; border-bottom: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 4px; }
+.automation-row:last-of-type { border-bottom: 0; }
+.automation-row-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.automation-row-detail { font-size: 11px; color: var(--muted); line-height: 1.45; }
+.automation-row-detail code { font-size: 10px; }
+.automation-footer { padding: 10px 16px 14px; display: flex; justify-content: flex-end; }

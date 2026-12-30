@@ -32,6 +32,7 @@ import {
 import { StatusDot } from './components/StatusDot'
 import { EngineStatus } from './components/EngineStatus'
 import { ToastContainer } from './components/Toast'
+import { deriveAutomation } from './types/automation'
 import { Dashboard } from './pages/Dashboard'
 import { Workers } from './pages/Workers'
 import { Sessions } from './pages/Sessions'
@@ -151,6 +152,7 @@ function Console({
 
   const state = useControl(connection)
   const data = state.data
+  const automation = deriveAutomation(data)
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
@@ -276,10 +278,24 @@ function Console({
           )}
 
           {data?.system.redis === 'unavailable' && (
-            <div className="alert alert-warn" style={{ marginBottom: 20 }}>
-              <strong>Redis is unavailable</strong>
-              <p>The Control Server is connected, but Redis is offline. Operational data cannot be saved or read.</p>
-            </div>
+            automation.redisStarting ? (
+              <div className="alert alert-warn" role="status" style={{ marginBottom: 20 }}>
+                <strong>Redis is starting automatically</strong>
+                <p>
+                  Controller is starting Redis automatically
+                  {automation.redisManaged ? ' (managed Redis)' : automation.autoRedis ? ' (auto-start is enabled)' : ''}.
+                  This notice clears as soon as Redis reports ready — no manual action needed.
+                </p>
+              </div>
+            ) : (
+              <div className="alert alert-warn" role="alert" style={{ marginBottom: 20 }}>
+                <strong>Redis is unavailable</strong>
+                <p>
+                  The Control Server is connected, but Redis is offline. Operational data cannot be saved or read.
+                  {automation.hasAutomation ? ' Auto-start is off: start Redis manually or restart the controller with AUTO_START_REDIS=1.' : ''}
+                </p>
+              </div>
+            )
           )}
 
           {needsFilters && (
@@ -309,7 +325,13 @@ function Console({
           )}
 
           {page === 'Dashboard' && (
-            <Dashboard data={data} live={state.live} connection={connection} />
+            <Dashboard
+              data={data}
+              live={state.live}
+              connection={connection}
+              onRefresh={() => void state.refetch()}
+              onNavigate={navigate}
+            />
           )}
           {page === 'Workers' && (
             <Workers data={data} search={search} platform={platform} connection={connection} />
@@ -322,7 +344,7 @@ function Console({
             <Campaigns workers={data?.workers} connection={connection} />
           )}
           {page === 'Profiles' && <Profiles connection={connection} search={search} />}
-          {page === 'Proxies' && <Proxies connection={connection} />}
+          {page === 'Proxies' && <Proxies connection={connection} automation={automation.automation} />}
           {page === 'Logs' && <Logs connection={connection} />}
           {page === 'Settings' && <Settings connection={connection} />}
           {page === 'Schedules' && (

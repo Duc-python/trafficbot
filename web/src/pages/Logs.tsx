@@ -97,7 +97,7 @@ export function Logs({ connection }: { connection: Connection | null }) {
     const blob = new Blob([text], { type: 'text/plain' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a'); a.href = url; a.download = `trafficbot-logs-${Date.now()}.txt`; a.click()
-    URL.revokeObjectURL(url)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const filtered = entries.filter(e => (level === 'all' || e.level === level) && (!search || JSON.stringify(e).toLowerCase().includes(search.toLowerCase())))
@@ -129,7 +129,7 @@ export function Logs({ connection }: { connection: Connection | null }) {
           <button className="icon-btn" onClick={() => setPaused(p => !p)} title={paused ? 'Resume' : 'Pause stream'}>
             {paused ? <Play size={14} /> : <Pause size={14} />}
           </button>
-          <button className="icon-btn" onClick={() => setEntries([])} title="Clear"><Trash2 size={14} /></button>
+          <button className="icon-btn" onClick={() => { setEntries([]); setPaused(true) }} title="Clear (pauses stream)"><Trash2 size={14} /></button>
           <button className="icon-btn" onClick={handleExport} title="Export as .txt" disabled={!filtered.length}><Download size={14} /></button>
         </div>
       </div>

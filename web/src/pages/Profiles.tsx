@@ -5,6 +5,8 @@ import { Badge } from '../components/Badge'
 import { PlatformIcon, platformLabel } from '../components/PlatformIcon'
 import type { Connection } from '../services/control'
 import { profileApi } from '../services/api'
+import { useUI } from '../stores/ui'
+import { toast } from '../components/Toast'
 
 function ProfileDetailPanel({ profile, onClose, onDelete }: { profile: ProfileView; onClose: () => void; onDelete: () => void }) {
   return (
@@ -104,10 +106,16 @@ export function Profiles({ connection, search }: { connection: Connection | null
 
   useEffect(() => {
     if (!connection) return
-    setLoading(true)
-    profileApi.list(connection)
-      .then(data => { setProfiles(data); setLoading(false) })
-      .catch(e => { setError(String(e)); setLoading(false) })
+    let disposed = false
+    const load = (showSpinner: boolean) => {
+      if (showSpinner) setLoading(true)
+      profileApi.list(connection)
+        .then(data => { if (!disposed) { setProfiles(data); setLoading(false); setError('') } })
+        .catch(e => { if (!disposed) { setError(String(e)); setLoading(false) } })
+    }
+    load(true)
+    const timer = setInterval(() => load(false), 8000)
+    return () => { disposed = true; clearInterval(timer) }
   }, [connection])
 
   const handleDelete = async () => {
@@ -117,8 +125,11 @@ export function Profiles({ connection, search }: { connection: Connection | null
       await profileApi.delete(connection, selected.key)
       setProfiles(ps => ps.filter(p => p.key !== selected.key))
       setSelected(null)
+      toast.success('Profile deleted')
     } catch (e) {
-      setError(String(e))
+      const message = e instanceof Error ? e.message : String(e)
+      setError(message)
+      toast.error(message)
     }
   }
 
@@ -139,6 +150,9 @@ export function Profiles({ connection, search }: { connection: Connection | null
             <div className="empty-icon"><Shield size={32} /></div>
             <h2>No browser profiles found</h2>
             <p>Profiles are created when a session runs with <code>persistent: true</code> and a <code>profileKey</code>. They are stored in the <code>sessions/</code> data directory.</p>
+            <div style={{ marginTop: 14 }}>
+              <button type="button" className="btn-primary" onClick={() => useUI.getState().navigate('Campaigns')}>Create a persistent campaign</button>
+            </div>
           </div>
         )}
 

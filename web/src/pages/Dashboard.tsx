@@ -1,14 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Onboarding } from '../components/Onboarding'
+import { QuickStart } from '../components/QuickStart'
+import { AutomationCard } from '../components/AutomationCard'
 import { Activity, Cpu, Layers } from 'lucide-react'
-import type { ControlSnapshot, WorkerView, SessionView, QueueView } from '../types/control'
+import type { ControlSnapshot, WorkerView, SessionView, QueueView, PublicProxyDto } from '../types/control'
 import { StatCard } from '../components/StatCard'
 import { StatusDot } from '../components/StatusDot'
 import { ProgressBar } from '../components/ProgressBar'
 import { PlatformIcon } from '../components/PlatformIcon'
 import { Badge } from '../components/Badge'
 import { MetricsChart, SuccessRateChart } from '../components/MetricsChart'
-import { metricsApi, type MetricsBucketDto } from '../services/api'
+import { campaignApi, metricsApi, proxyApi, type MetricsBucketDto } from '../services/api'
+import { deriveAutomation } from '../types/automation'
 
 const time = (v: string | null) => (v ? new Date(v).toLocaleTimeString() : '—')
 const elapsed = (ms: number | null) => {
@@ -95,15 +98,79 @@ export function Dashboard({
   data,
   live,
   connection,
+  onRefresh,
+  onNavigate,
 }: {
   data?: ControlSnapshot
   live: boolean
   connection?: import('../services/control').Connection | null
+  onRefresh?: () => void
+  onNavigate?: (page: string) => void
 }) {
-  const [_selectedWorker, setSelectedWorker] = useState<WorkerView | null>(null)
-  const [_selectedSession, setSelectedSession] = useState<SessionView | null>(null)
   const sys = data?.system
   const recent = data?.sessions.slice(0, 8) ?? []
+  const automation = deriveAutomation(data)
+
+  const [proxies, setProxies] = useState<PublicProxyDto[]>([])
+  const [campaignsCount, setCampaignsCount] = useState(0)
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState('')
+
+  const refreshWorkspace = useCallback(() => {
+    if (!connection) return
+    setLoadingWorkspace(true)
+    Promise.allSettled([proxyApi.list(connection), campaignApi.list(connection)])
+      .then(([proxyResult, campaignResult]) => {
+        if (proxyResult.status === 'fulfilled') setProxies(Array.isArray(proxyResult.value) ? proxyResult.value : [])
+        if (campaignResult.status === 'fulfilled') setCampaignsCount(Array.isArray(campaignResult.value) ? campaignResult.value.length : 0)
+        if (proxyResult.status === 'rejected' && campaignResult.status === 'rejected') {
+          setWorkspaceError('Could not load proxies or campaigns yet. Retrying automatically…')
+        } else {
+          setWorkspaceError('')
+        }
+      })
+      .finally(() => setLoadingWorkspace(false))
+  }, [connection])
+
+  useEffect(() => {
+    if (!connection) {
+      setProxies([]); setCampaignsCount(0); setLoadingWorkspace(false)
+      return
+    }
+    let disposed = false
+    let first = true
+    const load = () => {
+      if (first) { setLoadingWorkspace(true); first = false }
+      Promise.allSettled([proxyApi.list(connection), campaignApi.list(connection)])
+        .then(([proxyResult, campaignResult]) => {
+          if (disposed) return
+          if (proxyResult.status === 'fulfilled') setProxies(Array.isArray(proxyResult.value) ? proxyResult.value : [])
+          if (campaignResult.status === 'fulfilled') setCampaignsCount(Array.isArray(campaignResult.value) ? campaignResult.value.length : 0)
+          if (proxyResult.status === 'rejected' && campaignResult.status === 'rejected') {
+            setWorkspaceError('Could not load proxies or campaigns yet. Retrying automatically…')
+          } else {
+            setWorkspaceError('')
+          }
+        })
+        .finally(() => { if (!disposed) setLoadingWorkspace(false) })
+    }
+    load()
+    const timer = setInterval(load, 10000)
+    const onProxiesChanged = () => load()
+    window.addEventListener('trafficbot:proxies-updated', onProxiesChanged)
+    window.addEventListener('trafficbot:campaigns-updated', onProxiesChanged)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      window.removeEventListener('trafficbot:proxies-updated', onProxiesChanged)
+      window.removeEventListener('trafficbot:campaigns-updated', onProxiesChanged)
+    }
+  }, [connection])
+
+  const refreshAll = () => {
+    onRefresh?.()
+    refreshWorkspace()
+  }
 
   const [metrics, setMetrics] = useState<MetricsBucketDto[]>([])
   const [metricsRange, setMetricsRange] = useState<'15m'|'1h'|'6h'|'24h'|'7d'>('24h')
@@ -129,7 +196,32 @@ export function Dashboard({
 
   return (
     <>
-      <Onboarding data={data} connection={connection} />
+      <Onboarding
+        data={data}
+        connection={connection}
+        proxies={connection ? proxies : undefined}
+        campaignsCount={connection ? campaignsCount : undefined}
+        loading={{ proxies: loadingWorkspace, campaigns: loadingWorkspace }}
+        onRefresh={refreshAll}
+        onNavigate={onNavigate}
+        onProxiesChanged={refreshWorkspace}
+      />
+
+      {workspaceError && connection && (
+        <div className="alert alert-warn" role="status" style={{ marginBottom: 16 }}>{workspaceError}</div>
+      )}
+
+      <div className="dashboard-grid quick-start-row" style={automation.hasAutomation ? undefined : { gridTemplateColumns: '1fr' }}>
+        <QuickStart
+          data={data}
+          connection={connection}
+          proxies={connection ? proxies : (connection === null ? [] : undefined)}
+          proxiesLoading={connection ? loadingWorkspace && proxies.length === 0 : false}
+          onRefresh={refreshAll}
+          onNavigate={onNavigate}
+        />
+        <AutomationCard data={data} live={live} connection={connection} onRefresh={refreshAll} />
+      </div>
 
       {/* ── Stats row ── */}
       <div className="stats-row">
@@ -208,10 +300,24 @@ export function Dashboard({
           <div className="panel-body">
             {data?.workers.length ? (
               data.workers.map((w) => (
-                <WorkerBar key={w.id} w={w} onClick={() => setSelectedWorker(w)} />
+                <WorkerBar key={w.id} w={w} onClick={() => onNavigate?.('Workers')} />
               ))
             ) : (
-              <div className="empty-hint">No workers registered. Start a Trafficbot worker to see it here.</div>
+              <div className="empty-hint">
+                <div>No workers registered.</div>
+                {automation.autoWorker || automation.localWorker.enabled ? (
+                  <div style={{ marginTop: 6 }}>The controller is starting a local worker automatically — it will appear here as soon as it registers.</div>
+                ) : connection ? (
+                  <>
+                    <div style={{ marginTop: 6 }}>Enable auto-worker or add a worker to start running sessions.</div>
+                    <button type="button" className="btn-default btn-sm" style={{ marginTop: 10 }} onClick={() => onNavigate?.('Workers')}>
+                      Open Workers
+                    </button>
+                  </>
+                ) : (
+                  <div style={{ marginTop: 6 }}>Start a Trafficbot worker or enable auto-worker to see it here.</div>
+                )}
+              </div>
             )}
           </div>
         </section>
@@ -265,7 +371,9 @@ export function Dashboard({
           ))}
           {!data?.queues.length && (
             <div className="empty-hint" style={{ padding: '18px 20px' }}>
-              Queue data will appear when Redis is connected.
+              {automation.redisStarting
+                ? 'Redis is starting automatically — queues will appear here once it is ready.'
+                : 'Queue data will appear when Redis is connected.'}
             </div>
           )}
         </div>
@@ -289,13 +397,18 @@ export function Dashboard({
           </thead>
           <tbody>
             {recent.map((s) => (
-              <SessionRow key={s.id} s={s} onClick={() => setSelectedSession(s)} />
+              <SessionRow key={s.id} s={s} onClick={() => onNavigate?.('Sessions')} />
             ))}
           </tbody>
         </table>
         {!recent.length && (
           <div className="empty-hint">
-            No sessions yet. Sessions submitted to the backend will appear here.
+            <div>No sessions yet. Use Quick Start above to launch your first campaign, or wait for scheduled runs.</div>
+            {onNavigate && (
+              <button type="button" className="btn-default btn-sm" style={{ marginTop: 10 }} onClick={() => onNavigate('Sessions')}>
+                Open Sessions
+              </button>
+            )}
           </div>
         )}
       </section>

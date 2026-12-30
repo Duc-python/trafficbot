@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
-import { BulkImportModal } from './Proxies'
+import { BulkImportModal, Proxies } from './Proxies'
 import { parseProxyLines } from '../services/proxyParser'
-import { proxyApi } from '../services/api'
+import { ApiError, proxyApi } from '../services/api'
 
 const connection = { baseUrl: 'http://localhost:4782', token: 'fixture', owned: false }
 
@@ -58,5 +58,32 @@ describe('BulkImportModal', () => {
       { protocol: 'http', host: '5.6.7.8', port: 3128, username: 'user', password: 'pass' },
     ]))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Proxies proxy.txt import', () => {
+  test('calls import-local, refreshes the list and shows source/count summary', async () => {
+    const list = vi.spyOn(proxyApi, 'list').mockResolvedValue([])
+    const importLocal = vi.spyOn(proxyApi, 'importLocal').mockResolvedValue({
+      imported: 2, skipped: 1, total: 3, source: 'C:\\Users\\demo\\Desktop\\proxy.txt',
+    })
+    render(<Proxies connection={connection} />)
+    await waitFor(() => expect(list).toHaveBeenCalled())
+    fireEvent.click(screen.getAllByRole('button', { name: /Import from proxy\.txt/i })[0])
+    await waitFor(() => expect(importLocal).toHaveBeenCalledWith(connection))
+    expect(await screen.findByText(/Imported 2 proxies/)).toBeInTheDocument()
+    expect(screen.getByText(/Last proxy\.txt import: 2 imported, 1 skipped, 3 total/)).toBeInTheDocument()
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('opens the manual bulk import modal with guidance when import-local returns 404', async () => {
+    const list = vi.spyOn(proxyApi, 'list').mockResolvedValue([])
+    vi.spyOn(proxyApi, 'importLocal').mockRejectedValue(new ApiError('HTTP 404', 404))
+    render(<Proxies connection={connection} />)
+    await waitFor(() => expect(list).toHaveBeenCalled())
+    fireEvent.click(screen.getAllByRole('button', { name: /Import from proxy\.txt/i })[0])
+    expect(await screen.findByText('Bulk Import Proxies')).toBeInTheDocument()
+    expect(screen.getByText(/does not support automatic proxy\.txt import/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Paste proxy list')).toBeInTheDocument()
   })
 })
