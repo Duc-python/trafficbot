@@ -1,6 +1,7 @@
 import { BrowserEngine, BrowserOptions } from '../../domain/interfaces/BrowserEngine';
 import { Session } from '../../domain/entities/Session';
 import { logger } from '../../infrastructure/logging/logger';
+import { redactUrl, redactUrls } from '../../infrastructure/logging/redact';
 import { Config } from '../../infrastructure/config/config';
 import { BehaviorService } from '../../infrastructure/browser/BehaviorService';
 import { MetricsService } from '../../infrastructure/monitoring/MetricsService';
@@ -173,12 +174,13 @@ export class TrafficOrchestrator {
       logger.error('Session execution failed', { 
         id: config.id, 
         error: error instanceof Error ? {
-          message: error.message,
-          stack: error.stack,
+          message: redactUrls(error.message),
+          stack: error.stack ? redactUrls(error.stack) : undefined,
           name: error.name
-        } : (typeof error === 'object' ? JSON.stringify(error) : String(error))
+        } : redactUrls(typeof error === 'object' ? JSON.stringify(error) : String(error))
       });
     } finally {
+      if (outcome) outcome = { ...outcome, finalUrl: redactUrl(outcome.finalUrl) };
       try { await this.engine.close(); } catch (cleanupError) {
         logger.warn('Browser cleanup failed', { error: cleanupError });
         if (!failed) { failure = cleanupError; } // Record the failure but do not mark the session as failed

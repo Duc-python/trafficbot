@@ -7,10 +7,12 @@ import { StatusDot, workerStatus } from '../components/StatusDot'
 import { ProgressBar } from '../components/ProgressBar'
 import { PlatformIcon, platformLabel } from '../components/PlatformIcon'
 import type { Platform } from '../types/control'
-import { workerApi } from '../services/api'
+import { errorMessage, workerApi } from '../services/api'
+import { deriveAutomation } from '../types/automation'
 import type { Connection } from '../services/control'
 import { EnrollmentWizard } from '../components/EnrollmentWizard'
 import { FleetUpdateModal } from '../components/FleetUpdateModal'
+import { toast } from '../components/Toast'
 
 const PLATFORM_ORDER: Platform[] = ['linux', 'windows', 'macos', 'android', 'ios']
 
@@ -25,6 +27,14 @@ function heartbeatAge(at: string | null): string {
 
 function WorkerDetailPanel({ worker, connection, onClose }: { worker: WorkerView; connection: Connection | null; onClose: () => void }) {
   const status = workerStatus(worker)
+  const act = async (action: () => Promise<unknown>, successMessage: string) => {
+    try {
+      await action()
+      toast.success(successMessage)
+    } catch (e) {
+      toast.error(errorMessage(e))
+    }
+  }
   return (
     <div className="detail-panel" role="complementary" aria-label="Worker details">
       <button className="detail-close" onClick={onClose} aria-label="Close">
@@ -52,11 +62,11 @@ function WorkerDetailPanel({ worker, connection, onClose }: { worker: WorkerView
       </div>
 
       <div className="detail-section" style={{ display: 'flex', gap: 8 }}>
-        <button className="btn-secondary" style={{ flex: 1 }} onClick={() => connection && workerApi.drain(connection, worker.id)} disabled={!connection}>Drain</button>
+        <button className="btn-secondary" style={{ flex: 1 }} onClick={() => { if (connection) void act(() => workerApi.drain(connection, worker.id), 'Drain command sent') }} disabled={!connection}>Drain</button>
         {worker.status === 'disabled' ? (
-          <button className="btn-secondary" style={{ flex: 1 }} onClick={() => connection && workerApi.enable(connection, worker.id)} disabled={!connection}>Enable</button>
+          <button className="btn-secondary" style={{ flex: 1 }} onClick={() => { if (connection) void act(() => workerApi.enable(connection, worker.id), 'Worker enable command sent') }} disabled={!connection}>Enable</button>
         ) : (
-          <button className="btn-secondary" style={{ flex: 1 }} onClick={() => connection && workerApi.disable(connection, worker.id)} disabled={!connection}>Disable</button>
+          <button className="btn-secondary" style={{ flex: 1 }} onClick={() => { if (connection) void act(() => workerApi.disable(connection, worker.id), 'Worker disable command sent') }} disabled={!connection}>Disable</button>
         )}
       </div>
 
@@ -76,7 +86,7 @@ function WorkerDetailPanel({ worker, connection, onClose }: { worker: WorkerView
                 `Update worker ${worker.id}?\n\nCurrent: ${worker.version || 'unknown'}\n\n` +
                 `Trafficbot will drain active sessions before updating. Active sessions will not be interrupted.`
               )) {
-                if (connection) void workerApi.update(connection, worker.id);
+                if (connection) void act(() => workerApi.update(connection, worker.id), 'Drain & update started — sessions are not interrupted');
               }
             }}
           >
@@ -100,7 +110,7 @@ function WorkerDetailPanel({ worker, connection, onClose }: { worker: WorkerView
                 `Rollback worker ${worker.id} to ${worker.rollbackVersion || 'previous version'}?\n\n` +
                 `Trafficbot will drain active sessions before rolling back.`
               )) {
-                if (connection) void workerApi.rollback(connection, worker.id);
+                if (connection) void act(() => workerApi.rollback(connection, worker.id), 'Rollback scheduled after active sessions drain');
               }
             }}
           >
@@ -244,6 +254,7 @@ export function Workers({
   const [showFleetUpdate, setShowFleetUpdate] = useState(false)
 
   const allWorkers = data?.workers ?? []
+  const auto = deriveAutomation(data)
   const filtered = allWorkers.filter((w) => {
     if (platformFilter !== 'all' && w.platform !== platformFilter) return false
     const q = search.toLowerCase()
@@ -288,7 +299,9 @@ export function Workers({
           <EmptyState
             icon={<Cpu size={32} />}
             title="No workers connected yet"
-            description="Workers execute browser sessions for your campaigns. Install or launch a worker and connect it to this Control Server."
+            description={auto.hasAutomation && (auto.autoWorker || auto.localWorker.enabled)
+              ? 'The controller is managing a local worker automatically. It will appear here as soon as it registers — no manual command needed.'
+              : 'Workers execute browser sessions for your campaigns. Enable auto-worker so the controller starts one automatically, or add a worker manually.'}
             action={<button className="btn-primary" onClick={() => setShowEnrollment(true)}>Add Worker</button>}
           />
         )}

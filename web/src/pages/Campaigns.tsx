@@ -1,14 +1,44 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { Plus, Play, Pause, Square, Trash2, X, Zap } from 'lucide-react'
 import { EmptyState } from '../components/EmptyState'
 import type { CampaignView, CampaignJobOptions, WorkerView, ProfileView, Platform, Browser, PublicProxyDto } from '../types/control'
 import { Badge } from '../components/Badge'
 import { StatusDot } from '../components/StatusDot'
+import { toast } from '../components/Toast'
 import type { Connection } from '../services/control'
-import { campaignApi, profileApi, proxyApi } from '../services/api'
+import { campaignApi, errorMessage, profileApi, proxyApi } from '../services/api'
 
 const INTENSITY_LABELS = { low: 'Low', medium: 'Medium', high: 'High' }
 const time = (v: string | null) => (v ? new Date(v).toLocaleDateString() : '—')
+
+// ── Latest draft (localStorage, never contains credentials) ───────────
+export const CAMPAIGN_DRAFT_KEY = 'trafficbot_campaign_draft_v1'
+interface CampaignDraft {
+  form: Partial<CampaignJobOptions>
+  targetsText: string
+}
+
+function loadCampaignDraft(): CampaignDraft | null {
+  try {
+    const raw = localStorage.getItem(CAMPAIGN_DRAFT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as CampaignDraft
+    if (!parsed || typeof parsed !== 'object' || !parsed.form || typeof parsed.form !== 'object') return null
+    return { form: parsed.form, targetsText: typeof parsed.targetsText === 'string' ? parsed.targetsText : '' }
+  } catch {
+    return null
+  }
+}
+
+function saveCampaignDraft(form: CampaignJobOptions, targetsText: string) {
+  try {
+    localStorage.setItem(CAMPAIGN_DRAFT_KEY, JSON.stringify({ form, targetsText }))
+  } catch { /* storage unavailable */ }
+}
+
+export function clearCampaignDraft() {
+  try { localStorage.removeItem(CAMPAIGN_DRAFT_KEY) } catch { /* storage unavailable */ }
+}
 
 // ── Campaign Form ─────────────────────────────────────────────────────
 const EMPTY: CampaignJobOptions = {
@@ -26,27 +56,62 @@ export function CampaignForm({
   connection,
 }: {
   initial: Partial<CampaignJobOptions>
-  onSave: (v: CampaignJobOptions) => void
+  onSave: (v: CampaignJobOptions, runNow?: boolean) => void
   onCancel: () => void
   busy: boolean
   error: string
   workers: WorkerView[]
   connection: Connection | null
 }) {
-  const [form, setForm] = useState<CampaignJobOptions>({ ...EMPTY, ...initial, proxyMode: initial.proxyMode || (initial.name ? 'auto' : 'direct') })
+  const isNew = !initial.name
+  const [restored] = useState<CampaignDraft | null>(() => (isNew ? loadCampaignDraft() : null))
+  const [form, setForm] = useState<CampaignJobOptions>(() => ({
+    ...EMPTY,
+    ...(restored?.form ?? {}),
+    ...initial,
+    proxyMode: initial.proxyMode || (initial.name ? 'auto' : (restored?.form.proxyMode ?? 'direct')),
+  }))
   const [profiles, setProfiles] = useState<ProfileView[]>([])
-  const [targetsText, setTargetsText] = useState(initial.targets?.join('\n') || initial.url || '')
+  const [targetsText, setTargetsText] = useState(initial.targets?.join('\n') || initial.url || restored?.targetsText || '')
   const [proxies, setProxies] = useState<PublicProxyDto[]>([])
   const [proxyError, setProxyError] = useState('')
   const [validation, setValidation] = useState('')
+  const proxyTouchedRef = useRef(false)
   useEffect(() => { const previous = document.activeElement as HTMLElement | null; document.getElementById('campaign-name')?.focus(); return () => previous?.focus() }, [])
-  useEffect(() => { if (connection) void proxyApi.list(connection).then(setProxies).catch(() => setProxyError('Proxy inventory could not be loaded.')) }, [connection])
+  useEffect(() => {
+    if (!connection) return
+    void proxyApi.list(connection).then(list => {
+      setProxies(list)
+      const eligible = list.filter(p => p.enabled && p.status !== 'unavailable')
+      if (isNew && !proxyTouchedRef.current && eligible.length === 1) {
+        setForm(f => (f.proxyMode === 'pool' && f.proxyIds?.includes(eligible[0].id) ? f : { ...f, proxyMode: 'pool', proxyIds: [eligible[0].id] }))
+      }
+    }).catch(() => setProxyError('Proxy inventory could not be loaded.'))
+  }, [connection, isNew])
   useEffect(() => { if (connection) void profileApi.list(connection).then(setProfiles).catch(() => setProfiles([])) }, [connection])
+  useEffect(() => {
+    if (!isNew) return
+    saveCampaignDraft(form, targetsText)
+  }, [isNew, form, targetsText])
   const bound = profiles.find(p => p.key === form.profileKey)
   const compatible = workers.filter(w => (!form.requirements?.platform || w.platform === form.requirements.platform) && (!form.requirements?.browser || w.browsers.some(b => b.browser === form.requirements?.browser)) && (!form.requirements?.deviceSerial || w.device?.serial === form.requirements.deviceSerial))
   const browsers = [...new Set(workers.filter(w => !form.requirements?.platform || w.platform === form.requirements.platform).flatMap(w => w.browsers.map(b => b.browser)))]
   const set = <K extends keyof CampaignJobOptions>(k: K, v: CampaignJobOptions[K]) =>
     setForm(f => ({ ...f, [k]: v }))
+
+  const submitForm = (e: React.FormEvent | undefined, runNow: boolean) => {
+    e?.preventDefault()
+    if (busy) return
+    const targets = targetsText.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    if (!targets.length || targets.some(value => { try { const url = new URL(value); return !['http:', 'https:'].includes(url.protocol) || !!url.username || !!url.password } catch { return true } })) {
+      setValidation('Enter one valid HTTP(S) URL per line, without credentials.')
+      return
+    }
+    setValidation('')
+    const payload = { ...form, url: targets[0], targets }
+    if (runNow) onSave(payload, true)
+    else onSave(payload)
+  }
 
   return (
     <div className="campaign-form-overlay">
@@ -66,7 +131,7 @@ export function CampaignForm({
 
         {(error || validation) && <div role="alert" className="alert alert-error">{error || validation}</div>}
 
-        <form onSubmit={e => { e.preventDefault(); const targets = targetsText.split(/\r?\n/).map(s => s.trim()).filter(Boolean); if (!targets.length || targets.some(value => { try { const url = new URL(value); return !['http:', 'https:'].includes(url.protocol) || !!url.username || !!url.password } catch { return true } })) { setValidation('Enter one valid HTTP(S) URL per line, without credentials.'); return } setValidation(''); onSave({ ...form, url: targets[0], targets }) }}>
+        <form onSubmit={e => submitForm(e, false)}>
         <div className="form-grid">
           <div className="form-field"><label htmlFor="campaign-platform">Operating system</label><select id="campaign-platform" disabled={!!bound} value={form.requirements?.platform || ''} onChange={e => set('requirements', { platform: (e.target.value || undefined) as Platform | undefined })}><option value="">Automatic</option>{['linux','windows','macos','android'].map(p => <option key={p} value={p}>{p}</option>)}</select></div>
           <div className="form-field"><label htmlFor="campaign-browser">Browser</label><select id="campaign-browser" disabled={!!bound} value={form.requirements?.browser || ''} onChange={e => set('requirements', { ...form.requirements, browser: (e.target.value || undefined) as Browser | undefined })}><option value="">Automatic compatible browser</option>{browsers.map(b => <option key={b}>{b}</option>)}</select></div>
@@ -94,8 +159,8 @@ export function CampaignForm({
             <input id="campaign-concurrency" type="number" min={1} max={form.persistent ? 1 : 100} value={form.persistent ? 1 : form.concurrency || 1} disabled={form.persistent} onChange={e => set('concurrency', Number(e.target.value))} />
             {form.persistent && <small>A persistent profile runs one session at a time.</small>}
           </div>
-          <div className="form-field"><label htmlFor="campaign-proxy-mode">Proxy selection</label><select id="campaign-proxy-mode" value={form.proxyMode || 'auto'} onChange={e => set('proxyMode', e.target.value as CampaignJobOptions['proxyMode'])}><option value="auto">Existing automatic selection</option><option value="direct">Direct connection</option><option value="pool">Selected proxy pool</option></select></div>
-          {form.proxyMode === 'pool' && <div className="form-field full"><label htmlFor="campaign-proxies">Proxy pool</label><select id="campaign-proxies" multiple required value={form.proxyIds || []} onChange={e => set('proxyIds', Array.from(e.target.selectedOptions).map(o => o.value))}>{proxies.map(p => <option key={p.id} value={p.id} disabled={!p.enabled || p.status === 'unavailable'}>{p.name || p.provider || p.host}:{p.port} · {p.status}</option>)}</select><small>Only these proxies may be used. Unavailable or exhausted pools never fall back to a direct connection.</small>{proxyError && <p role="alert">{proxyError}</p>}</div>}
+          <div className="form-field"><label htmlFor="campaign-proxy-mode">Proxy selection</label><select id="campaign-proxy-mode" value={form.proxyMode || 'auto'} onChange={e => { proxyTouchedRef.current = true; set('proxyMode', e.target.value as CampaignJobOptions['proxyMode']) }}><option value="auto">Existing automatic selection</option><option value="direct">Direct connection</option><option value="pool">Selected proxy pool</option></select>{isNew && proxies.filter(p => p.enabled && p.status !== 'unavailable').length === 1 && form.proxyMode === 'pool' && <small>Selected automatically — only one enabled proxy is available.</small>}</div>
+          {form.proxyMode === 'pool' && <div className="form-field full"><label htmlFor="campaign-proxies">Proxy pool</label><select id="campaign-proxies" multiple required value={form.proxyIds || []} onChange={e => { proxyTouchedRef.current = true; set('proxyIds', Array.from(e.target.selectedOptions).map(o => o.value)) }}>{proxies.map(p => <option key={p.id} value={p.id} disabled={!p.enabled || p.status === 'unavailable'}>{p.name || p.provider || p.host}:{p.port} · {p.status}</option>)}</select><small>Only these proxies may be used. Unavailable or exhausted pools never fall back to a direct connection.</small>{proxyError && <p role="alert">{proxyError}</p>}</div>}
           <div className="form-field">
             <label>Intensity</label>
             <select value={form.intensity} onChange={e => set('intensity', e.target.value as 'low' | 'medium' | 'high')}>
@@ -156,8 +221,17 @@ export function CampaignForm({
 
         <div className="form-actions">
           <button type="button" className="btn-default" onClick={onCancel} disabled={busy}>Cancel</button>
-          <button type="submit" className="btn-primary" disabled={busy || !form.name || !form.url}>
+          <button type="submit" className="btn-default" disabled={busy || !form.name || !form.url}>
             {busy ? 'Saving…' : 'Save campaign'}
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => submitForm(undefined, true)}
+            disabled={busy || !form.name || !form.url}
+            title="Save this campaign and start it immediately"
+          >
+            <Play size={13} /> {busy ? 'Saving…' : 'Save & run'}
           </button>
         </div>
         </form>
@@ -208,7 +282,7 @@ function CampaignRow({
           <div className="row-actions">
             {c.status === 'active'
               ? <button className="icon-btn" title="Pause" onClick={() => onStatus('paused')}><Pause size={14} /></button>
-              : <button className="icon-btn" title={c.status === 'completed' ? 'Run again' : c.status === 'paused' ? 'Resume' : 'Activate'} onClick={() => onStatus('active')}><Play size={14} /></button>}
+              : <button className="icon-btn" title={c.status === 'completed' ? 'Run again' : c.status === 'paused' ? 'Resume' : 'Run now'} onClick={() => onStatus('active')}><Play size={14} /></button>}
             {c.status !== 'completed' && (
               <button className="icon-btn" title="Stop" onClick={() => onStatus('completed')}><Square size={13} /></button>
             )}
@@ -278,32 +352,59 @@ export function Campaigns({
   const openEdit = (c: CampaignView) => { setEditing(c); setError(''); setShowForm(true) }
   const closeForm = () => { setShowForm(false); setEditing(null) }
 
-  const handleSave = useCallback(async (form: CampaignJobOptions) => {
-    if (!connection) return
+  const handleSave = useCallback(async (form: CampaignJobOptions, runNow = false) => {
+    if (!connection || busy) return
     setBusy(true); setError('')
+    let saved: CampaignView
+    let wasCreated = false
     try {
       if (editing) {
-        const updated = await campaignApi.update(connection, editing.id, form)
-        setCampaigns(cs => cs.map(c => c.id === updated.id ? updated : c))
+        saved = await campaignApi.update(connection, editing.id, form)
+        setCampaigns(cs => cs.map(c => c.id === saved.id ? saved : c))
       } else {
-        const created = await campaignApi.create(connection, form)
-        setCampaigns(cs => [created, ...cs])
+        saved = await campaignApi.create(connection, form)
+        wasCreated = true
+        clearCampaignDraft()
+        setCampaigns(cs => [saved, ...cs])
+        window.dispatchEvent(new Event('trafficbot:campaigns-updated'))
       }
-      closeForm()
     } catch (e) {
-      setError(String(e))
-    } finally {
+      setError(errorMessage(e))
       setBusy(false)
+      return
     }
-  }, [connection, editing])
+
+    if (runNow) {
+      try {
+        const started = await campaignApi.setStatus(connection, saved.id, 'active')
+        setCampaigns(cs => cs.map(c => c.id === started.id ? started : c))
+        toast.success(`Campaign "${started.name}" is running`)
+      } catch (e) {
+        const message = errorMessage(e)
+        const detail = `${wasCreated ? `Campaign "${saved.name}" was saved as a draft, but could not start` : 'Campaign was saved, but could not start'}: ${message}`
+        setError(detail)
+        toast.error(detail)
+        setShowForm(false); setEditing(null)
+        setBusy(false)
+        return
+      }
+    } else {
+      toast.success(editing ? 'Campaign saved' : 'Campaign saved as draft — use Run now to start it')
+    }
+    closeForm()
+    setBusy(false)
+  }, [connection, editing, busy])
 
   const handleStatus = useCallback(async (id: string, status: CampaignView['status']) => {
     if (!connection) return
     try {
       const updated = await campaignApi.setStatus(connection, id, status)
       setCampaigns(cs => cs.map(c => c.id === updated.id ? updated : c))
+      toast.success(status === 'active' ? `Campaign "${updated.name}" is running` : `Campaign "${updated.name}" is now ${status}`)
     } catch (e) {
-      setError(String(e))
+      const message = errorMessage(e)
+      setError(message)
+      toast.error(message)
     }
   }, [connection])
 

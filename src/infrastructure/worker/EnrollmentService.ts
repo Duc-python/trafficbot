@@ -34,7 +34,12 @@ export class EnrollmentService {
 
   static getWorkerConfig() {
     return {
+      role: 'worker',
       redisUrl: Config.REDIS_URL,
+      workerDefaults: {
+        platform: 'auto',
+        maxSessions: 1,
+      },
     };
   }
 }

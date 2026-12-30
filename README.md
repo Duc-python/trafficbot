@@ -6,7 +6,15 @@ See the [documentation index](docs/README.md) for current guides, repository lay
 
 ## Web dashboard
 
-Trafficbot is managed through a loopback-only web dashboard served by the controller at `http://127.0.0.1:4782`. Install dependencies with `npm ci`, build the backend with `npm run build`, install and build the dashboard with `npm --prefix web ci && npm run build:web`, then start Redis and run `npm run controller` (or `npm run dashboard` to rebuild the backend first). Open `http://127.0.0.1:4782` and the dashboard connects automatically using an HttpOnly loopback session cookie; no token copy/paste is needed. The token file at `%USERPROFILE%\.trafficbot\control-token` on Windows or `~/.trafficbot/control-token` on macOS/Linux remains for automation and Bearer-token API clients (and as an optional manual fallback if the cookie session is unavailable). Start execution workers separately with `npm run worker`. Campaigns support multiple targets, shared concurrency limits, finite runs, pause/resume and selected proxy pools. See [web dashboard](docs/web-dashboard.md) for the full workflow and [campaign execution](docs/campaign-execution.md) for behavior, limits and verification commands.
+Trafficbot is managed through a loopback-only web dashboard served by the controller at `http://127.0.0.1:4782`. After `npm ci`, run one command:
+
+```bash
+npm run dashboard
+```
+
+The launcher builds missing backend/web artifacts, starts the controller with `--open`, and the controller takes care of the rest: local Redis is started automatically when `REDIS_URL` points to an unreachable loopback address, a local execution worker is spawned and restarted if it exits, a proxy list is imported from `PROXY_IMPORT_FILE` or `%USERPROFILE%\Desktop\proxy.txt` when present, and the default browser opens the dashboard. The dashboard connects automatically using an HttpOnly loopback session cookie; no token copy/paste or manual worker startup is required. The token file at `%USERPROFILE%\.trafficbot\control-token` on Windows or `~/.trafficbot/control-token` on macOS/Linux remains for automation and Bearer-token API clients.
+
+Every automatic service can be disabled independently: `AUTO_START_REDIS=false`, `AUTO_WORKER=false`, `AUTO_IMPORT_PROXIES=false`, `AUTO_OPEN_BROWSER=false`. Other knobs are `PROXY_IMPORT_FILE`, `REDIS_SERVER_PATH` and `AUTO_WORKER_CAPACITY` (default `2`). `npm run controller` still starts the controller directly without the launcher; `npm run worker` / `worker:windows` / `worker:macos` now work on Windows cmd/PowerShell too. Campaigns support multiple targets, shared concurrency limits, finite runs, pause/resume and selected proxy pools. See [web dashboard](docs/web-dashboard.md) for the full workflow, automation contract and verification commands, and [campaign execution](docs/campaign-execution.md) for behavior limits.
 
 ## Quick Start (Docker)
 

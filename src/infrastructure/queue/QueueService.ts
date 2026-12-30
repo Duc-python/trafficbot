@@ -92,7 +92,7 @@ export class QueueService {
       if (compatibleWorkers.length > 0) {
         platform = compatibleWorkers[Math.floor(Math.random() * compatibleWorkers.length)].platform;
       } else {
-        platform = 'linux'; // Fallback
+        throw new Error('NO_COMPATIBLE_WORKER');
       }
     }
     if (jobData.dispatchKey && jobData.campaignId) {

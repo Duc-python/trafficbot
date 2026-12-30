@@ -1,8 +1,35 @@
 import type { CampaignView, CampaignJobOptions, ProfileView, LogEntry, ScheduleView, ScheduleJobOptions, SessionDiagnostics } from '../types/control'
 import { authHeaders, timeoutSignal, type Connection } from './control'
 
+export class ApiError extends Error {
+  status: number
+  serverMessage?: string
+  constructor(message: string, status: number, serverMessage?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.serverMessage = serverMessage
+  }
+}
+
+/** True when the controller does not expose the requested route (older backend). */
+export function isEndpointMissing(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 405)
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message
+  return String(error)
+}
+
 function headers(conn: Connection) {
   return { ...authHeaders(conn), 'Content-Type': 'application/json' }
+}
+
+async function failure(res: Response): Promise<ApiError> {
+  const err = await res.json().catch(() => ({})) as { error?: string }
+  const serverMessage = typeof err?.error === 'string' && err.error ? err.error : undefined
+  return new ApiError(serverMessage ?? `HTTP ${res.status}`, res.status, serverMessage)
 }
 
 async function get<T>(conn: Connection, path: string): Promise<T> {
@@ -13,19 +40,19 @@ async function get<T>(conn: Connection, path: string): Promise<T> {
 
 async function post<T>(conn: Connection, path: string, body: unknown): Promise<T> {
   const res = await fetch(`${conn.baseUrl}${path}`, { method: 'POST', headers: headers(conn), credentials: 'include', body: JSON.stringify(body), signal: timeoutSignal(8000) })
-  if (!res.ok) { const err = await res.json().catch(() => ({})) as { error?: string }; throw new Error(err.error ?? `HTTP ${res.status}`) }
+  if (!res.ok) throw await failure(res)
   return res.json() as Promise<T>
 }
 
 async function put<T>(conn: Connection, path: string, body: unknown): Promise<T> {
   const res = await fetch(`${conn.baseUrl}${path}`, { method: 'PUT', headers: headers(conn), credentials: 'include', body: JSON.stringify(body), signal: timeoutSignal(8000) })
-  if (!res.ok) { const err = await res.json().catch(() => ({})) as { error?: string }; throw new Error(err.error ?? `HTTP ${res.status}`) }
+  if (!res.ok) throw await failure(res)
   return res.json() as Promise<T>
 }
 
 async function patch<T>(conn: Connection, path: string, body: unknown): Promise<T> {
   const res = await fetch(`${conn.baseUrl}${path}`, { method: 'PATCH', headers: headers(conn), credentials: 'include', body: JSON.stringify(body), signal: timeoutSignal(8000) })
-  if (!res.ok) { const err = await res.json().catch(() => ({})) as { error?: string }; throw new Error(err.error ?? `HTTP ${res.status}`) }
+  if (!res.ok) throw await failure(res)
   return res.json() as Promise<T>
 }
 
@@ -61,6 +88,13 @@ export const profileApi = {
 // ── Proxy API ────────────────────────────────────────────────────────
 import type { PublicProxyDto, ProxyCreateDto } from '../types/control'
 
+export interface ProxyImportResult {
+  imported: number
+  skipped: number
+  total: number
+  source: string
+}
+
 export const proxyApi = {
   test: (conn: Connection, id: string) => post(conn, `/api/proxies/${id}/test`, {}),
   list: (conn: Connection) => get<PublicProxyDto[]>(conn, '/api/proxies'),
@@ -68,6 +102,15 @@ export const proxyApi = {
   update: (conn: Connection, id: string, body: Partial<ProxyCreateDto>) => patch<{ id: string }>(conn, `/api/proxies/${id}`, body),
   delete: (conn: Connection, id: string) => del(conn, `/api/proxies/${id}`),
   bulkCreate: (conn: Connection, body: ProxyCreateDto[]) => post<{ added: number }>(conn, '/api/proxies/bulk', body),
+  importLocal: (conn: Connection, file?: string) =>
+    post<ProxyImportResult>(conn, '/api/proxies/import-local', file ? { file } : {}),
+}
+
+// ── Automation helpers (optional; controllers may not expose these yet) ──
+export const automationApi = {
+  /** Optional switch implemented by newer controllers; 404 means "configure AUTO_WORKER instead". */
+  setAutoWorker: (conn: Connection, enabled: boolean) =>
+    post<{ enabled?: boolean; status?: string }>(conn, '/api/automation/auto-worker', { enabled }),
 }
 
 // ── Metrics API ──────────────────────────────────────────────────────

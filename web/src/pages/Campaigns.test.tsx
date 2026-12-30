@@ -44,11 +44,52 @@ test('keeps keyboard focus inside the editor and supports Escape', () => {
   const cancel = vi.fn()
   render(<CampaignForm initial={{ name: 'Test', url: 'http://localhost/' }} workers={[]} connection={null} onSave={vi.fn()} onCancel={cancel} busy={false} error="" />)
   expect(screen.getByLabelText(/Campaign name/)).toHaveFocus()
-  const save = screen.getByRole('button', { name: 'Save campaign' })
-  save.focus(); fireEvent.keyDown(save, { key: 'Tab' })
+  const last = screen.getByRole('button', { name: /Save & run/ })
+  last.focus(); fireEvent.keyDown(last, { key: 'Tab' })
   expect(screen.getAllByRole('button', { name: 'Cancel' })[0]).toHaveFocus()
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
   expect(cancel).toHaveBeenCalledTimes(1)
+})
+
+test('new campaign auto-selects the only enabled proxy pool and Save & run requests immediate start', async () => {
+  const id = 'p-only'
+  vi.spyOn(profileApi, 'list').mockResolvedValue([])
+  vi.spyOn(proxyApi, 'list').mockResolvedValue([
+    { id, name: 'Solo', protocol: 'http', host: '127.0.0.1', port: 8080, enabled: true, status: 'healthy', consecutiveFailures: 0 },
+    { id: 'p-off', protocol: 'http', host: '127.0.0.1', port: 8081, enabled: false, status: 'healthy', consecutiveFailures: 0 },
+  ])
+  const save = vi.fn()
+  const connection = { baseUrl: 'http://localhost:4782', token: 'fixture-secret', owned: false }
+  render(<CampaignForm initial={{}} workers={[]} connection={connection} onSave={save} onCancel={vi.fn()} busy={false} error="" />)
+  await waitFor(() => expect(screen.getByLabelText('Proxy selection')).toHaveValue('pool'))
+  const pool = screen.getByLabelText('Proxy pool') as HTMLSelectElement
+  expect(Array.from(pool.selectedOptions).map(o => o.value)).toEqual([id])
+  expect(screen.getByText(/Selected automatically/)).toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText(/Campaign name/), { target: { value: 'One click' } })
+  fireEvent.change(screen.getByLabelText(/Target URLs/), { target: { value: 'https://example.com/landing' } })
+  fireEvent.click(screen.getByRole('button', { name: /Save & run/ }))
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'One click', url: 'https://example.com/landing', targets: ['https://example.com/landing'],
+    proxyMode: 'pool', proxyIds: [id],
+  }), true)
+})
+
+test('restores the latest draft from localStorage without storing tokens', () => {
+  const connection = { baseUrl: 'http://localhost:4782', token: 'fixture-secret-token', owned: false }
+  vi.spyOn(profileApi, 'list').mockResolvedValue([])
+  vi.spyOn(proxyApi, 'list').mockResolvedValue([])
+  const first = render(<CampaignForm initial={{}} workers={[]} connection={connection} onSave={vi.fn()} onCancel={vi.fn()} busy={false} error="" />)
+  fireEvent.change(screen.getByLabelText(/Campaign name/), { target: { value: 'Draft name' } })
+  fireEvent.change(screen.getByLabelText(/Target URLs/), { target: { value: 'https://example.com/draft' } })
+  const raw = localStorage.getItem('trafficbot_campaign_draft_v1')
+  expect(raw).toContain('https://example.com/draft')
+  expect(raw).not.toContain('fixture-secret-token')
+  first.unmount()
+
+  render(<CampaignForm initial={{}} workers={[]} connection={connection} onSave={vi.fn()} onCancel={vi.fn()} busy={false} error="" />)
+  expect(screen.getByLabelText(/Campaign name/)).toHaveValue('Draft name')
+  expect(screen.getByLabelText(/Target URLs/)).toHaveValue('https://example.com/draft')
 })
 
 test('lists campaigns from API and supports status actions and pause-all', async () => {

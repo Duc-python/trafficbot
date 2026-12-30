@@ -69,12 +69,16 @@ export class WorkerRegistry {
     
     const rawWorkers = await this.redis.mget(...keys);
     const workers: WorkerCapabilities[] = [];
+    const now = Date.now();
     
     for (const raw of rawWorkers) {
       if (raw) {
         try {
           const data = JSON.parse(raw);
-          workers.push(workerCapabilitiesSchema.parse(data));
+          const parsed = workerCapabilitiesSchema.parse(data);
+          const heartbeat = parsed.heartbeatAt ? Date.parse(parsed.heartbeatAt) : NaN;
+          if (Number.isFinite(heartbeat) && now - heartbeat > this.TTL_SECONDS * 1000) continue;
+          workers.push(parsed);
         } catch (e) {
           logger.warn('Failed to parse worker capabilities from Redis');
         }
