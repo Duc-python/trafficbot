@@ -1,9 +1,10 @@
 import { existsSync } from 'fs';
 import { stat } from 'fs/promises';
 import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { resolve } from 'path';
 import { loadProxyFile, MAX_PROXY_LIST_BYTES, type ParsedProxy } from '../../application/proxies/ProxyList';
 import type { ProxyProtocol, ProxyRecord } from '../../domain/control/ProxyContract';
+import { defaultProxyImportCandidates } from './AutomationConfig';
 
 export interface ProxyImportResult {
   imported: number;
@@ -41,15 +42,25 @@ function proxyKey(proxy: Pick<ParsedProxy, 'protocol' | 'host' | 'port' | 'usern
   return `${proxy.protocol}|${proxy.host.toLowerCase()}|${proxy.port}|${proxy.username ?? ''}`;
 }
 
-/** Locate the proxy import file: explicit PROXY_IMPORT_FILE wins, otherwise Desktop/proxy.txt. */
+/**
+ * Locate the proxy import file: explicit PROXY_IMPORT_FILE wins (a missing
+ * explicit path returns null without fallback), otherwise probe Desktop and
+ * OneDrive-redirected Desktop locations in deterministic order.
+ */
 export function discoverProxyImportFile(
   options: { env?: NodeJS.ProcessEnv; homeDirectory?: string; exists?: (path: string) => boolean } = {},
 ): string | null {
   const env = options.env ?? process.env;
   const exists = options.exists ?? existsSync;
   const explicit = env.PROXY_IMPORT_FILE?.trim();
-  const candidate = explicit ? resolve(explicit) : join(options.homeDirectory ?? homedir(), 'Desktop', 'proxy.txt');
-  return exists(candidate) ? candidate : null;
+  if (explicit) {
+    const candidate = resolve(explicit);
+    return exists(candidate) ? candidate : null;
+  }
+  for (const candidate of defaultProxyImportCandidates(env, options.homeDirectory ?? homedir())) {
+    if (exists(candidate)) return candidate;
+  }
+  return null;
 }
 
 /**
