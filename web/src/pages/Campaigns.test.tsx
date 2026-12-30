@@ -75,6 +75,26 @@ test('new campaign auto-selects the only enabled proxy pool and Save & run reque
   }), true)
 })
 
+test('large proxy pools save all-enabled selection without enumerating proxy IDs', async () => {
+  const proxies = Array.from({ length: 150 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    protocol: 'http' as const, host: `10.0.0.${index % 250 + 1}`, port: 8080,
+    enabled: true, status: 'healthy', consecutiveFailures: 0,
+  }))
+  vi.spyOn(profileApi, 'list').mockResolvedValue([])
+  vi.spyOn(proxyApi, 'list').mockResolvedValue(proxies)
+  const save = vi.fn()
+  render(<CampaignForm initial={{ name: 'Large', url: 'http://localhost/one' }} workers={[]} connection={{ baseUrl: 'http://127.0.0.1:4782', token: '', owned: false }} onSave={save} onCancel={vi.fn()} busy={false} error="" />)
+  fireEvent.change(screen.getByLabelText('Proxy selection'), { target: { value: 'pool-all' } })
+  await waitFor(() => expect(screen.getByText(/Proxy pool · 150 enabled/)).toBeInTheDocument())
+  expect(screen.queryByLabelText('Proxy pool')).not.toBeInTheDocument()
+  fireEvent.submit(screen.getByRole('button', { name: 'Save campaign' }).closest('form')!)
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'pool', proxySelection: 'all-enabled' }))
+  const payload = save.mock.calls[0][0]
+  expect(payload.proxyIds).toBeUndefined()
+  expect(JSON.stringify(payload)).not.toContain('00000000-0000-4000-8000-')
+})
+
 test('restores the latest draft from localStorage without storing tokens', () => {
   const connection = { baseUrl: 'http://localhost:4782', token: 'fixture-secret-token', owned: false }
   vi.spyOn(profileApi, 'list').mockResolvedValue([])

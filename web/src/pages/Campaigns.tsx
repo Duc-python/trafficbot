@@ -77,6 +77,8 @@ export function CampaignForm({
   const [proxyError, setProxyError] = useState('')
   const [validation, setValidation] = useState('')
   const proxyTouchedRef = useRef(false)
+  const proxyChoice = form.proxyMode === 'pool' && form.proxySelection === 'all-enabled' ? 'pool-all' : form.proxyMode || 'auto'
+  const eligibleProxyCount = proxies.filter(p => p.enabled && p.status !== 'unavailable').length
   useEffect(() => { const previous = document.activeElement as HTMLElement | null; document.getElementById('campaign-name')?.focus(); return () => previous?.focus() }, [])
   useEffect(() => {
     if (!connection) return
@@ -84,7 +86,9 @@ export function CampaignForm({
       setProxies(list)
       const eligible = list.filter(p => p.enabled && p.status !== 'unavailable')
       if (isNew && !proxyTouchedRef.current && eligible.length === 1) {
-        setForm(f => (f.proxyMode === 'pool' && f.proxyIds?.includes(eligible[0].id) ? f : { ...f, proxyMode: 'pool', proxyIds: [eligible[0].id] }))
+        setForm(f => (f.proxyMode === 'pool' && (f.proxySelection === 'all-enabled' || f.proxyIds?.includes(eligible[0].id))
+          ? f
+          : { ...f, proxyMode: 'pool', proxySelection: 'ids', proxyIds: [eligible[0].id] }))
       }
     }).catch(() => setProxyError('Proxy inventory could not be loaded.'))
   }, [connection, isNew])
@@ -108,7 +112,9 @@ export function CampaignForm({
       return
     }
     setValidation('')
-    const payload = { ...form, url: targets[0], targets }
+    const payload: CampaignJobOptions = form.proxyMode === 'pool' && form.proxySelection === 'all-enabled'
+      ? { ...form, proxyIds: undefined, proxySelection: 'all-enabled', url: targets[0], targets }
+      : { ...form, url: targets[0], targets }
     if (runNow) onSave(payload, true)
     else onSave(payload)
   }
@@ -159,8 +165,9 @@ export function CampaignForm({
             <input id="campaign-concurrency" type="number" min={1} max={form.persistent ? 1 : 100} value={form.persistent ? 1 : form.concurrency || 1} disabled={form.persistent} onChange={e => set('concurrency', Number(e.target.value))} />
             {form.persistent && <small>A persistent profile runs one session at a time.</small>}
           </div>
-          <div className="form-field"><label htmlFor="campaign-proxy-mode">Proxy selection</label><select id="campaign-proxy-mode" value={form.proxyMode || 'auto'} onChange={e => { proxyTouchedRef.current = true; set('proxyMode', e.target.value as CampaignJobOptions['proxyMode']) }}><option value="auto">Existing automatic selection</option><option value="direct">Direct connection</option><option value="pool">Selected proxy pool</option></select>{isNew && proxies.filter(p => p.enabled && p.status !== 'unavailable').length === 1 && form.proxyMode === 'pool' && <small>Selected automatically — only one enabled proxy is available.</small>}</div>
-          {form.proxyMode === 'pool' && <div className="form-field full"><label htmlFor="campaign-proxies">Proxy pool</label><select id="campaign-proxies" multiple required value={form.proxyIds || []} onChange={e => { proxyTouchedRef.current = true; set('proxyIds', Array.from(e.target.selectedOptions).map(o => o.value)) }}>{proxies.map(p => <option key={p.id} value={p.id} disabled={!p.enabled || p.status === 'unavailable'}>{p.name || p.provider || p.host}:{p.port} · {p.status}</option>)}</select><small>Only these proxies may be used. Unavailable or exhausted pools never fall back to a direct connection.</small>{proxyError && <p role="alert">{proxyError}</p>}</div>}
+          <div className="form-field"><label htmlFor="campaign-proxy-mode">Proxy selection</label><select id="campaign-proxy-mode" value={proxyChoice} onChange={e => { proxyTouchedRef.current = true; const value = e.target.value; if (value === 'pool-all') setForm(f => ({ ...f, proxyMode: 'pool', proxySelection: 'all-enabled', proxyIds: undefined })); else if (value === 'pool') setForm(f => ({ ...f, proxyMode: 'pool', proxySelection: 'ids', proxyIds: f.proxyMode === 'pool' && f.proxySelection !== 'all-enabled' ? f.proxyIds : undefined })); else setForm(f => ({ ...f, proxyMode: value as CampaignJobOptions['proxyMode'], proxySelection: undefined, proxyIds: undefined })) }}><option value="auto">Existing automatic selection</option><option value="direct">Direct connection</option><option value="pool">Selected proxy pool</option><option value="pool-all">All enabled proxies (large pool)</option></select>{isNew && eligibleProxyCount === 1 && form.proxyMode === 'pool' && form.proxySelection !== 'all-enabled' && <small>Selected automatically — only one enabled proxy is available.</small>}</div>
+          {form.proxyMode === 'pool' && form.proxySelection !== 'all-enabled' && <div className="form-field full"><label htmlFor="campaign-proxies">Proxy pool</label><select id="campaign-proxies" multiple required value={form.proxyIds || []} onChange={e => { proxyTouchedRef.current = true; set('proxyIds', Array.from(e.target.selectedOptions).map(o => o.value)) }}>{proxies.map(p => <option key={p.id} value={p.id} disabled={!p.enabled || p.status === 'unavailable'}>{p.name || p.provider || p.host}:{p.port} · {p.status}</option>)}</select><small>Only these proxies may be used. Unavailable or exhausted pools never fall back to a direct connection.</small>{proxyError && <p role="alert">{proxyError}</p>}</div>}
+          {form.proxyMode === 'pool' && form.proxySelection === 'all-enabled' && <div className="form-field full"><span className="form-label">Proxy pool</span><div>Proxy pool · {eligibleProxyCount} enabled</div><small>Uses every enabled, available proxy in the store without sending IDs; the controller picks a rotating batch of up to 100 proxies per session.</small>{eligibleProxyCount === 0 && <small>No enabled proxy is available. Import or enable proxies before starting.</small>}{proxyError && <p role="alert">{proxyError}</p>}</div>}
           <div className="form-field">
             <label>Intensity</label>
             <select value={form.intensity} onChange={e => set('intensity', e.target.value as 'low' | 'medium' | 'high')}>
@@ -267,7 +274,7 @@ function CampaignRow({
         </td>
         <td>
           <div className="url-cell" title={c.url}>{c.url}</div>
-          <small>{c.targets?.length || 1} target(s) · {c.proxyMode === 'pool' ? `${c.proxyIds?.length || 0} selected proxies` : c.proxyMode === 'direct' ? 'Direct' : 'Automatic proxy'}</small>
+          <small>{c.targets?.length || 1} target(s) · {c.proxyMode === 'pool' ? (c.proxySelection === 'all-enabled' ? 'All enabled proxies' : `${c.proxyIds?.length || 0} selected proxies`) : c.proxyMode === 'direct' ? 'Direct' : 'Automatic proxy'}</small>
         </td>
         <td>{c.durationMinutes}m · {c.intensity}<small>Up to {c.concurrency || 1} concurrent</small></td>
         <td>

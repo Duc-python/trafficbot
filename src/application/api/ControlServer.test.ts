@@ -10,6 +10,7 @@ import { publicUrl } from './ControlState';
 import { QueueService } from '../../infrastructure/queue/QueueService';
 import { EnrollmentService } from '../../infrastructure/worker/EnrollmentService';
 import { proxyStore } from '../proxies/ProxyStore';
+import { campaignStore } from '../campaigns/CampaignStore';
 
 test('installation token is persistent, private, and compared safely', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'trafficbot-auth-'));
@@ -194,6 +195,101 @@ test('installation token is persistent, private, and compared safely', async () 
     expect(rebound).toBe(403);
     expect((await fetch(`${url}/api/system`, { headers })).status).toBe(200);
     await expect(server.start(0, '0.0.0.0')).rejects.toThrow('127.0.0.1');
+  });
+  test('campaigns accept all-enabled proxy pools without proxyIds and validate availability', async () => {
+    const baseCampaign = {
+      name: 'Large pool', url: 'http://127.0.0.1/fixture', targets: ['http://127.0.0.1/fixture'],
+      concurrency: 2, totalSessions: 5, durationMinutes: 3, intensity: 'medium', behaviorModel: 'generic',
+      persistent: false, proxyMode: 'pool', proxySelection: 'all-enabled', schedule: { mode: 'immediate' },
+    };
+    const create = jest.spyOn(campaignStore, 'create').mockImplementation(async options => ({
+      id: 'bda6f878-b1d9-4f18-8d4f-3d08c1d00651', status: 'draft',
+      stats: { totalQueued: 0, totalCompleted: 0, totalFailed: 0, lastRunAt: null },
+      createdAt: '2026-12-30T00:00:00.000Z', updatedAt: '2026-12-30T00:00:00.000Z', ...options,
+    }) as any);
+    const list = jest.spyOn(proxyStore, 'list').mockResolvedValue([]);
+    const denied = await fetch(`${url}/api/campaigns`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(baseCampaign) });
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({ error: 'No enabled proxies available', detail: expect.stringContaining('proxy') });
+    expect(create).not.toHaveBeenCalled();
+
+    list.mockResolvedValue([{ id: '00000000-0000-4000-8000-000000000001', protocol: 'http', host: '127.0.0.1', port: 8080, enabled: true, status: 'healthy', consecutiveFailures: 0 }]);
+    const created = await fetch(`${url}/api/campaigns`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(baseCampaign) });
+    expect(created.status).toBe(201);
+    const createdBody = await created.json();
+    expect(createdBody).toMatchObject({ proxyMode: 'pool', proxySelection: 'all-enabled' });
+    expect(createdBody.proxyIds).toBeUndefined();
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ proxySelection: 'all-enabled' }));
+    expect(create.mock.calls[0][0].proxyIds).toBeUndefined();
+
+    const legacy = await fetch(`${url}/api/campaigns`, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...baseCampaign, proxySelection: undefined, proxyIds: ['00000000-0000-4000-8000-000000000001'] }),
+    });
+    expect(legacy.status).toBe(201);
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ proxySelection: 'ids', proxyIds: ['00000000-0000-4000-8000-000000000001'] }));
+
+    const previous = {
+      ...createdBody, id: 'c0ffee00-0000-4000-8000-000000000001', status: 'draft', proxySelection: 'ids',
+      proxyIds: ['00000000-0000-4000-8000-000000000001'],
+      stats: { totalQueued: 0, totalCompleted: 0, totalFailed: 0, lastRunAt: null },
+      createdAt: '2026-12-30T00:00:00.000Z', updatedAt: '2026-12-30T00:00:00.000Z',
+    };
+    jest.spyOn(campaignStore, 'get').mockResolvedValue(previous as any);
+    const update = jest.spyOn(campaignStore, 'update').mockImplementation(async (_id, patch) => ({ ...previous, ...patch }));
+    const put = await fetch(`${url}/api/campaigns/${previous.id}`, {
+      method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proxySelection: 'all-enabled' }),
+    });
+    expect(put.status).toBe(200);
+    const updatedBody = await put.json();
+    expect(updatedBody).toMatchObject({ proxySelection: 'all-enabled' });
+    expect(updatedBody.proxyIds).toBeUndefined();
+    expect(update).toHaveBeenCalledWith(previous.id, expect.objectContaining({ proxySelection: 'all-enabled' }));
+    expect(update.mock.calls[0][1].proxyIds).toBeUndefined();
+  });
+  test('PATCH active rejects an empty or unavailable all-enabled pool with JSON detail', async () => {
+    const redis = { status: 'ready', hsetnx: jest.fn(async () => 1), set: jest.fn(async () => 'OK'), del: jest.fn(async () => 1) };
+    jest.spyOn(QueueService, 'getRedis').mockReturnValue(redis as unknown as ReturnType<typeof QueueService.getRedis>);
+    const previous = {
+      id: 'bda6f878-b1d9-4f18-8d4f-3d08c1d00651', name: 'Large pool', status: 'draft', url: 'http://127.0.0.1/fixture',
+      targets: ['http://127.0.0.1/fixture'], concurrency: 2, totalSessions: 5, durationMinutes: 3, intensity: 'medium',
+      behaviorModel: 'generic', persistent: false, proxyMode: 'pool', proxySelection: 'all-enabled',
+      schedule: { mode: 'immediate' }, stats: { totalQueued: 0, totalCompleted: 0, totalFailed: 0, lastRunAt: null },
+      createdAt: '2026-12-30T00:00:00.000Z', updatedAt: '2026-12-30T00:00:00.000Z',
+    } as any;
+    jest.spyOn(campaignStore, 'get').mockResolvedValue(previous);
+    const update = jest.spyOn(campaignStore, 'update').mockImplementation(async (_id, patch) => ({ ...previous, ...patch }));
+    const list = jest.spyOn(proxyStore, 'list').mockResolvedValue([]);
+    const patchStatus = (status: string) => fetch(`${url}/api/campaigns/${previous.id}/status`, {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ status }),
+    });
+    for (const proxies of [[], [{ id: '00000000-0000-4000-8000-000000000001', protocol: 'http', host: '127.0.0.1', port: 8080, enabled: false, status: 'healthy', consecutiveFailures: 0 }, { id: '00000000-0000-4000-8000-000000000002', protocol: 'http', host: '127.0.0.1', port: 8081, enabled: true, status: 'unavailable', consecutiveFailures: 5 }]]) {
+      list.mockResolvedValue(proxies as any);
+      const response = await patchStatus('active');
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: 'No enabled proxies available', detail: expect.any(String) });
+      expect(update).not.toHaveBeenCalled();
+    }
+    list.mockResolvedValue([{ id: '00000000-0000-4000-8000-000000000001', protocol: 'http', host: '127.0.0.1', port: 8080, enabled: true, status: 'healthy', consecutiveFailures: 0 }] as any);
+    const ok = await patchStatus('active');
+    expect(ok.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(previous.id, expect.objectContaining({ status: 'active' }));
+    expect(redis.set).toHaveBeenCalledWith(`traffic:campaign-status:${previous.id}`, 'active');
+  });
+  test('returns actionable JSON details for oversized and malformed request bodies', async () => {
+    const malformed = await fetch(`${url}/api/campaigns`, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{"name":',
+    });
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({ error: 'Malformed JSON body', detail: expect.any(String) });
+
+    const oversized = await fetch(`${url}/api/campaigns`, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: 'x'.repeat(1024 * 1024 + 100) }),
+    });
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toMatchObject({ error: 'Request body too large', detail: expect.stringContaining('1 MB') });
   });
   test('returns workers, sessions, queue stats and details', async () => {
     for (const kind of ['workers', 'sessions', 'queues'] as const) expect(await (await fetch(`${url}/api/${kind}`, { headers })).json()).toEqual(state[kind]);

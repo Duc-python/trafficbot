@@ -1,4 +1,5 @@
 import express from 'express';
+import { ZodError } from 'zod';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer, Server } from 'http';
 import { AddressInfo } from 'net';
@@ -23,6 +24,14 @@ import { CampaignRunner } from '../campaigns/CampaignRunner';
 import { campaignJob } from '../campaigns/CampaignJob';
 import { SessionTelemetry } from '../../infrastructure/monitoring/SessionTelemetry';
 import { discoverProxyImportFile, importProxiesFromFile, ProxyImportError, validateProxyImportFile, type ProxyImportResult } from '../../infrastructure/runtime/ProxyImporter';
+
+function validationDetail(error: unknown): string {
+  if (error instanceof ZodError) {
+    const issue = error.issues[0];
+    if (issue) return `${issue.path.join('.') || 'payload'}: ${issue.message}`;
+  }
+  return error instanceof Error && error.message ? error.message : 'Check the payload fields and try again.';
+}
 
 export class ControlServer {
   private server: Server;
@@ -62,7 +71,7 @@ export class ControlServer {
       if (apiRoute && !(req.method === 'POST' && req.path === '/api/workers/register') && !authorized) { res.sendStatus(401); return; }
       next();
     });
-    app.use(express.json({ limit: '64kb' }));
+    app.use(express.json({ limit: '1mb' }));
 
     app.get('/api/sessions/:id/diagnostics', async (req, res) => {
       const redis = QueueService.getRedis();
@@ -216,23 +225,37 @@ export class ControlServer {
       try {
         const body = campaignInput.parse(req.body);
         await this.validateCampaignProfile(body);
+        if (body.proxyMode === 'pool' && body.proxySelection === 'all-enabled') {
+          const poolError = await this.allEnabledProxyPoolError();
+          if (poolError) { res.status(409).json(poolError); return; }
+        }
         const campaign = await campaignStore.create(body as CampaignJobOptions);
         res.status(201).json(campaign);
       } catch (e) {
-        res.status(400).json({ error: 'Invalid campaign configuration' });
+        res.status(400).json({ error: 'Invalid campaign configuration', detail: validationDetail(e) });
       }
     });
     app.put('/api/campaigns/:id', async (req, res) => {
       try {
         const previous = await campaignStore.get(req.params.id);
         if (!previous) { res.sendStatus(404); return; }
-        const body = campaignInput.parse({ ...previous, ...req.body });
+        const patch = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? req.body as Record<string, unknown>
+          : {};
+        const merged: Record<string, unknown> = { ...previous, ...patch };
+        if (patch.proxySelection === 'all-enabled') merged.proxyIds = undefined;
+        if (typeof patch.proxyMode === 'string' && patch.proxyMode !== 'pool' && patch.proxySelection === undefined) merged.proxySelection = 'ids';
+        const body = campaignInput.parse(merged);
         await this.validateCampaignProfile(body);
+        if (body.proxyMode === 'pool' && body.proxySelection === 'all-enabled') {
+          const poolError = await this.allEnabledProxyPoolError();
+          if (poolError) { res.status(409).json(poolError); return; }
+        }
         const updated = await campaignStore.update(req.params.id, body);
         if (updated) await QueueService.getRedis()?.set(`traffic:campaign-limit:${updated.id}`, updated.concurrency || 1);
         if (updated) res.json(updated); else res.sendStatus(404);
-      } catch {
-        res.status(400).json({ error: 'Invalid update payload' });
+      } catch (e) {
+        res.status(400).json({ error: 'Invalid update payload', detail: validationDetail(e) });
       }
     });
     app.patch('/api/campaigns/:id/status', async (req, res) => {
@@ -248,9 +271,10 @@ export class ControlServer {
         await this.refresh();
         if (!this.current!.workers.some(w => w.status !== 'disabled' && w.status !== 'draining' && (!previous.requirements?.platform || w.platform === previous.requirements.platform) && (!previous.requirements?.browser || w.browsers.some(b => b.browser === previous.requirements!.browser)) && (!previous.requirements?.deviceSerial || w.device?.serial === previous.requirements.deviceSerial))) { res.status(409).json({ error: 'No compatible workers currently available' }); return; }
         if (previous.proxyMode === 'pool') {
-          const { proxyStore } = await import('../proxies/ProxyStore');
-          const selected = await Promise.all((previous.proxyIds || []).map(id => proxyStore.get(id)));
-          if (!selected.length || selected.some(p => !p || !p.enabled || p.status === 'unavailable')) { res.status(409).json({ error: 'Selected proxy pool is unavailable' }); return; }
+          const poolError = previous.proxySelection === 'all-enabled'
+            ? await this.allEnabledProxyPoolError()
+            : await this.selectedProxyPoolError(previous.proxyIds);
+          if (poolError) { res.status(409).json(poolError); return; }
         }
       }
       if (status === 'active' && !['active', 'paused'].includes(previous.status)) {
@@ -672,7 +696,21 @@ export class ControlServer {
     });
 
     // ── Error handler ────────────────────────────────────────────────
-    app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(400).json({ error: 'Invalid request' }); });
+    app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      const candidate = error as { type?: string; status?: number };
+      if (candidate?.type === 'entity.too.large' || candidate?.status === 413) {
+        res.status(413).json({
+          error: 'Request body too large',
+          detail: 'Request body exceeds the 1 MB limit; use proxySelection "all-enabled" instead of listing proxy IDs for large proxy pools.',
+        });
+        return;
+      }
+      if (candidate?.type === 'entity.parse.failed' || (error instanceof SyntaxError && candidate?.status === 400)) {
+        res.status(400).json({ error: 'Malformed JSON body', detail: 'Request body must be valid JSON.' });
+        return;
+      }
+      res.status(400).json({ error: 'Invalid request', detail: 'The request could not be processed.' });
+    });
 
     this.server = createServer(app); this.server.requestTimeout = 10000;
 
@@ -775,6 +813,27 @@ export class ControlServer {
       this.server.close(() => { clearTimeout(timer); resolve(); });
       this.server.closeAllConnections();
     });
+  }
+
+  // ── Campaign helpers ─────────────────────────────────────────────
+  private async allEnabledProxyPoolError(): Promise<{ error: string; detail: string } | null> {
+    const { proxyStore } = await import('../proxies/ProxyStore');
+    const proxies = await proxyStore.list();
+    if (proxies.some(proxy => proxy.enabled && proxy.status !== 'unavailable')) return null;
+    return {
+      error: 'No enabled proxies available',
+      detail: 'Enable at least one proxy or import proxies into the store before using the all-enabled proxy pool.',
+    };
+  }
+
+  private async selectedProxyPoolError(ids: string[] | undefined): Promise<{ error: string; detail: string } | null> {
+    const { proxyStore } = await import('../proxies/ProxyStore');
+    const selected = await Promise.all((ids || []).map(id => proxyStore.get(id)));
+    if (selected.length && selected.every(proxy => proxy && proxy.enabled && proxy.status !== 'unavailable')) return null;
+    return {
+      error: 'Selected proxy pool is unavailable',
+      detail: 'One or more selected proxies are missing, disabled or unavailable.',
+    };
   }
 
   // ── Profile helpers ──────────────────────────────────────────────

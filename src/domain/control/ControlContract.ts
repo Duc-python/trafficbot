@@ -126,6 +126,7 @@ export interface ProxyView {
    ────────────────────────────────────────────────────────────── */
 export type CampaignStatus = 'active' | 'paused' | 'completed' | 'draft';
 export type CampaignScheduleMode = 'immediate' | 'interval' | 'cron';
+export type ProxySelectionMode = 'ids' | 'all-enabled';
 
 export interface CampaignView {
   id: string;
@@ -137,6 +138,8 @@ export interface CampaignView {
   concurrency?: number;
   totalSessions?: number;
   proxyMode?: 'auto' | 'direct' | 'pool';
+  /** `ids` keeps explicit proxyIds; `all-enabled` resolves a bounded rotating batch from the store at dispatch. */
+  proxySelection?: ProxySelectionMode;
   proxyIds?: string[];
   durationMinutes: number;
   intensity: 'low' | 'medium' | 'high';

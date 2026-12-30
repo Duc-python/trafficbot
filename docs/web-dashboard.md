@@ -111,7 +111,7 @@ The cross-platform wrapper sets `BOT_ROLE=worker` and supports Windows cmd/Power
 The web dashboard covers the controller API surface:
 
 - **Overview / Dashboard**: live snapshot, system health, queue counts, active sessions and activity chart.
-- **Campaigns**: create, edit, run now, pause, resume and delete multi-target campaigns with shared concurrency limits and proxy pool selection.
+- **Campaigns**: create, edit, run now, pause, resume and delete multi-target campaigns with shared concurrency limits and proxy pool selection. Large pools use `proxyMode: "pool"` with `proxySelection: "all-enabled"` (Quick Start always does this): the request carries no proxy IDs, creation/start only checks that at least one enabled, available proxy exists, and each dispatch selects a rotating batch of up to 100 eligible proxies for the job. Existing `proxyIds` payloads remain supported (max 100) with `proxySelection: "ids"` as the default. JSON request bodies are limited to 1 MB and oversized/malformed bodies return JSON with `error` and `detail`.
 - **Schedules**: cron-based schedules and target rotation.
 - **Proxies**: proxy pools, endpoints, health and capacity without exposing passwords.
 - **Profiles**: persistent browser profiles and compatibility details.
