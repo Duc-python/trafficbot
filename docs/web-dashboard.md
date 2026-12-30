@@ -35,23 +35,26 @@ Or rebuild the backend and start it in one step:
 npm run dashboard
 ```
 
-Open `http://127.0.0.1:4782`. Override the port with `CONTROL_PORT` if needed, for example `CONTROL_PORT=4783 npm run controller`.
+Open `http://127.0.0.1:4782` and the dashboard connects automatically — no token copy/paste is needed. Override the port with `CONTROL_PORT` if needed, for example `CONTROL_PORT=4783 npm run controller`.
 
-On first start the controller creates the bearer token at:
+When the browser loads the dashboard HTML (`GET /` or an SPA route) from loopback, the controller issues an `HttpOnly; SameSite=Strict; Path=/` session cookie named `tb_control`. The dashboard uses `fetch(..., { credentials: 'include' })` and the WebSocket handshake automatically sends that cookie; the cookie is never readable from JavaScript. If the browser cannot use the cookie session (for example the cookie is missing or rejected), the dashboard falls back to an optional manual token form.
+
+On first start the controller still creates the control token file:
 
 - Windows: `%USERPROFILE%\.trafficbot\control-token`
 - macOS/Linux: `~/.trafficbot/control-token`
 
-Paste that token into the dashboard login screen. The UI stores it locally and sends `Authorization: Bearer <token>` with every `/api/*` request. Do not share the token or commit it. `TRAFFICBOT_CONTROL_DIR` overrides the token directory.
+That token remains for automation and API clients that send `Authorization: Bearer <token>`. The dashboard does not require it for normal browser use. Do not share the token or commit it. `TRAFFICBOT_CONTROL_DIR` overrides the token directory.
 
 ## Serve behavior
 
 - `GET /` and other non-API paths serve files from `web/dist` when present.
+- Loading dashboard HTML (`index.html`, including SPA fallback routes) from a valid loopback request sets the `tb_control` session cookie. Static assets do not set the cookie.
 - Unknown non-API paths fall back to `web/dist/index.html` so client-side routes reload correctly.
 - Missing `web/dist/index.html` returns HTTP 503 with the build command to run.
-- Every `/api/*` route still requires the bearer token, except worker enrollment which validates its own single-use token.
-- Requests with non-loopback `Host` headers, foreign `Origin` headers, or non-loopback peer addresses are rejected.
-- WebSocket telemetry is available at `ws://127.0.0.1:<port>/events` using subprotocol `trafficbot` and the controller token as the second protocol entry.
+- Every `/api/*` route requires either the session cookie or the previous `Authorization: Bearer <token>` header; worker enrollment still validates its own single-use token.
+- Requests with non-loopback `Host` headers, foreign `Origin` headers, or non-loopback peer addresses are rejected before any cookie is set or API handler runs. Mutating requests with a foreign `Origin` remain blocked even when a valid cookie is present.
+- WebSocket telemetry is available at `ws://127.0.0.1:<port>/events` using subprotocol `trafficbot`; it authenticates with the session cookie or the token as the second protocol entry.
 
 ## Origins and CORS
 
@@ -102,7 +105,7 @@ TOKEN=$(cat ~/.trafficbot/control-token)
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4782/api/system
 ```
 
-Responses exclude proxy passwords, tokens and raw target query strings.
+Responses exclude proxy passwords, tokens and raw target query strings. Browser clients on loopback can rely on the `tb_control` cookie issued by loading the dashboard; scripts and non-browser clients should use the Bearer token as shown above (or obtain the cookie from a loopback `GET /`).
 
 ## Verification
 

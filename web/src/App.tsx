@@ -102,14 +102,15 @@ export function LoginScreen({
         </div>
         <h1>Kết nối Control Server</h1>
         <p>
-          Nhập control token để mở dashboard. Token được lưu cục bộ trong trình duyệt và chỉ gửi tới{' '}
+          Đăng nhập tự động bằng cookie phiên cục bộ không khả dụng. Nhập control token để kết nối thủ công; token chỉ được lưu cục bộ trong trình duyệt và gửi tới{' '}
           <code>{window.location.origin}/api/*</code>.
         </p>
         <div className="login-hint">
           <strong>Lấy token ở đâu?</strong>
           <p>
             Mở file <code>%USERPROFILE%\.trafficbot\control-token</code> (Windows) hoặc{' '}
-            <code>~/.trafficbot/control-token</code> (macOS/Linux) và dán nội dung 64 ký tự vào đây.
+            <code>~/.trafficbot/control-token</code> (macOS/Linux) và dán nội dung 64 ký tự vào đây. Thông thường bạn chỉ cần mở{' '}
+            <code>{window.location.origin}</code> là vào thẳng dashboard.
           </p>
         </div>
         {error && <div role="alert" className="alert alert-error">{error}</div>}

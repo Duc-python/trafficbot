@@ -25,10 +25,15 @@ export function sameOriginBaseUrl(): string {
   return window.location.origin
 }
 
-export function loadConnection(): Connection | null {
+export function authHeaders(connection: Connection): Record<string, string> {
+  return connection.token ? { Authorization: `Bearer ${connection.token}` } : {}
+}
+
+/** Same-origin dashboard; with no stored token the HttpOnly session cookie authenticates requests. */
+export function loadConnection(): Connection {
   let token = ''
   try { token = localStorage.getItem(TOKEN_STORAGE_KEY) || '' } catch { token = '' }
-  return token ? { baseUrl: sameOriginBaseUrl(), token, owned: false } : null
+  return { baseUrl: sameOriginBaseUrl(), token, owned: false }
 }
 
 export function saveConnectionToken(token: string): Connection {
@@ -43,7 +48,8 @@ export function clearStoredToken(): void {
 
 export async function snapshot(connection: Connection): Promise<ControlSnapshot> {
   const response = await fetch(`${connection.baseUrl}/api/snapshot`, {
-    headers: { Authorization: `Bearer ${connection.token}` },
+    headers: authHeaders(connection),
+    credentials: 'include',
     signal: timeoutSignal(5000),
     cache: 'no-store',
   })

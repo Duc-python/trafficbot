@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { ControlServer } from './ControlServer';
 import { ControlSnapshot, ControlEvent } from '../../domain/control/ControlContract';
-import { loadControlToken, validOrigin, validToken } from './ControlAuth';
+import { controlCookieHeader, loadControlToken, tokenFromCookie, validOrigin, validToken } from './ControlAuth';
 import { publicUrl } from './ControlState';
 import { QueueService } from '../../infrastructure/queue/QueueService';
 import { EnrollmentService } from '../../infrastructure/worker/EnrollmentService';
@@ -19,6 +19,9 @@ test('installation token is persistent, private, and compared safely', async () 
   expect(validToken(first, first)).toBe(true); expect(validToken('x', first)).toBe(false);
   expect(validOrigin('https://evil.example')).toBe(false); expect(validOrigin('http://127.0.0.1:4782')).toBe(true);
   expect(validOrigin('http://127.0.0.1:1420')).toBe(false);
+  expect(controlCookieHeader('abc123')).toBe('tb_control=abc123; HttpOnly; SameSite=Strict; Path=/');
+  expect(tokenFromCookie('other=1; tb_control=abc123; x=2')).toBe('abc123');
+  expect(tokenFromCookie('other=1')).toBeUndefined();
   expect(publicUrl('https://name:secret@example.com/page?token=secret#secret')).toBe('https://example.com/page');
 });
 
@@ -145,6 +148,45 @@ test('installation token is persistent, private, and compared safely', async () 
       const text = await response.text();
       expect(text).toContain('web dashboard is not built');
       expect(text).toContain('build:web');
+    } finally {
+      await webServer.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  test('sets an HttpOnly loopback session cookie and accepts cookie or Bearer auth', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'trafficbot-web-cookie-'));
+    await mkdir(join(directory, 'assets'), { recursive: true });
+    await writeFile(join(directory, 'index.html'), '<!doctype html><div id="root">cookie dashboard</div>');
+    await writeFile(join(directory, 'assets', 'app.js'), 'console.log("cookie bundle");');
+    const webServer = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, shutdown, intervalMs: 60000, webDist: directory });
+    try {
+      const webUrl = `http://127.0.0.1:${await webServer.start(0)}`;
+      const blockedPage = await fetch(`${webUrl}/`, { headers: { Origin: 'https://evil.example' } });
+      expect(blockedPage.status).toBe(403);
+      expect(blockedPage.headers.get('set-cookie')).toBeNull();
+      const root = await fetch(`${webUrl}/`);
+      expect(root.status).toBe(200);
+      const setCookie = root.headers.get('set-cookie') || '';
+      expect(setCookie).toBe(`tb_control=${token}; HttpOnly; SameSite=Strict; Path=/`);
+      const cookie = setCookie.split(';')[0];
+      const spa = await fetch(`${webUrl}/campaigns/42`);
+      expect(spa.status).toBe(200);
+      expect(spa.headers.get('set-cookie')).toContain(`tb_control=${token}`);
+      const asset = await fetch(`${webUrl}/assets/app.js`);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get('set-cookie')).toBeNull();
+      expect((await fetch(`${webUrl}/api/system`)).status).toBe(401);
+      expect((await fetch(`${webUrl}/api/system`, { headers: { Cookie: 'tb_control=' + 'b'.repeat(64) } })).status).toBe(401);
+      expect((await fetch(`${webUrl}/api/system`, { headers: { Cookie: cookie } })).status).toBe(200);
+      expect((await fetch(`${webUrl}/api/system`, { headers })).status).toBe(200);
+      expect((await fetch(`${webUrl}/api/system`, { headers: { Cookie: cookie, Origin: 'http://127.0.0.1:4782' } })).status).toBe(200);
+      const hostile = await fetch(`${webUrl}/api/settings`, { method: 'PATCH', headers: { Cookie: cookie, Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: JSON.stringify({ logLevel: 'debug' }) });
+      expect(hostile.status).toBe(403);
+      const events: ControlEvent[] = [];
+      const ws = new WebSocket(webUrl.replace('http:', 'ws:') + '/events', ['trafficbot'], { headers: { Cookie: cookie } });
+      await new Promise<void>((resolve, reject) => { ws.on('error', reject); ws.on('message', raw => { events.push(JSON.parse(raw.toString())); resolve(); }); });
+      expect(events[0].type).toBe('snapshot');
+      ws.close();
     } finally {
       await webServer.stop();
       await rm(directory, { recursive: true, force: true });

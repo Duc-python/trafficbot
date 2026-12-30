@@ -1,36 +1,36 @@
 import type { CampaignView, CampaignJobOptions, ProfileView, LogEntry, ScheduleView, ScheduleJobOptions, SessionDiagnostics } from '../types/control'
-import { timeoutSignal, type Connection } from './control'
+import { authHeaders, timeoutSignal, type Connection } from './control'
 
 function headers(conn: Connection) {
-  return { Authorization: `Bearer ${conn.token}`, 'Content-Type': 'application/json' }
+  return { ...authHeaders(conn), 'Content-Type': 'application/json' }
 }
 
 async function get<T>(conn: Connection, path: string): Promise<T> {
-  const res = await fetch(`${conn.baseUrl}${path}`, { headers: headers(conn), signal: timeoutSignal(8000) })
+  const res = await fetch(`${conn.baseUrl}${path}`, { headers: headers(conn), credentials: 'include', signal: timeoutSignal(8000) })
   if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`)
   return res.json() as Promise<T>
 }
 
 async function post<T>(conn: Connection, path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'POST', headers: headers(conn), body: JSON.stringify(body), signal: timeoutSignal(8000) })
+  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'POST', headers: headers(conn), credentials: 'include', body: JSON.stringify(body), signal: timeoutSignal(8000) })
   if (!res.ok) { const err = await res.json().catch(() => ({})) as { error?: string }; throw new Error(err.error ?? `HTTP ${res.status}`) }
   return res.json() as Promise<T>
 }
 
 async function put<T>(conn: Connection, path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'PUT', headers: headers(conn), body: JSON.stringify(body), signal: timeoutSignal(8000) })
+  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'PUT', headers: headers(conn), credentials: 'include', body: JSON.stringify(body), signal: timeoutSignal(8000) })
   if (!res.ok) { const err = await res.json().catch(() => ({})) as { error?: string }; throw new Error(err.error ?? `HTTP ${res.status}`) }
   return res.json() as Promise<T>
 }
 
 async function patch<T>(conn: Connection, path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'PATCH', headers: headers(conn), body: JSON.stringify(body), signal: timeoutSignal(8000) })
+  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'PATCH', headers: headers(conn), credentials: 'include', body: JSON.stringify(body), signal: timeoutSignal(8000) })
   if (!res.ok) { const err = await res.json().catch(() => ({})) as { error?: string }; throw new Error(err.error ?? `HTTP ${res.status}`) }
   return res.json() as Promise<T>
 }
 
 async function del(conn: Connection, path: string): Promise<void> {
-  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'DELETE', headers: headers(conn), signal: timeoutSignal(8000) })
+  const res = await fetch(`${conn.baseUrl}${path}`, { method: 'DELETE', headers: headers(conn), credentials: 'include', signal: timeoutSignal(8000) })
   if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`)
 }
 

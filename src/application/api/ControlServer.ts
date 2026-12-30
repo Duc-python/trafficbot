@@ -3,11 +3,11 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer, Server } from 'http';
 import { AddressInfo } from 'net';
 import { readdir, readFile, stat } from 'fs/promises';
-import { join, resolve } from 'path';
+import { basename, join, resolve } from 'path';
 import { sessionJobSchema } from '../../domain/entities/SessionContract';
 import { ControlEvent, ControlSnapshot, CampaignJobOptions, ProfileView, LogEntry, ScheduleJobOptions } from '../../domain/control/ControlContract';
 import { ControlSource, RuntimeControlSource } from './ControlState';
-import { loadControlToken, validToken, validOrigin } from './ControlAuth';
+import { controlCookieHeader, loadControlToken, tokenFromCookie, validToken, validOrigin } from './ControlAuth';
 import { campaignStore } from '../campaigns/CampaignStore';
 import { scheduleStore } from '../schedules/ScheduleStore';
 import { ScheduleRunner } from '../schedules/ScheduleRunner';
@@ -52,10 +52,13 @@ export class ControlServer {
       if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') || !['127.0.0.1', 'localhost'].includes(req.headers.host?.split(':')[0] || '') || !validOrigin(req.headers.origin)) { res.sendStatus(403); return; }
       if (req.headers.origin) { res.setHeader('Access-Control-Allow-Origin', req.headers.origin); res.setHeader('Vary', 'Origin'); }
       if (req.method === 'OPTIONS') { res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS'); res.sendStatus(204); return; }
-      // Static dashboard assets are public on loopback; every /api/* route requires the token.
+      // Static dashboard assets are public on loopback; every /api/* route requires either
+      // the Bearer token (automation) or the HttpOnly dashboard session cookie (browser).
       // Enrollment has a separate single-use capability, validated by its handler.
       const apiRoute = req.path === '/api' || req.path.startsWith('/api/');
-      if (apiRoute && !(req.method === 'POST' && req.path === '/api/workers/register') && !validToken(req.headers.authorization?.replace(/^Bearer /, ''), this.token)) { res.sendStatus(401); return; }
+      const authorized = validToken(req.headers.authorization?.replace(/^Bearer /, ''), this.token)
+        || validToken(tokenFromCookie(req.headers.cookie), this.token);
+      if (apiRoute && !(req.method === 'POST' && req.path === '/api/workers/register') && !authorized) { res.sendStatus(401); return; }
       next();
     });
     app.use(express.json({ limit: '64kb' }));
@@ -590,7 +593,10 @@ export class ControlServer {
 
     // ── Web dashboard static hosting ─────────────────────────────────
     app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found' }); });
-    app.use(express.static(webDist, { index: 'index.html', dotfiles: 'ignore', fallthrough: true }));
+    app.use(express.static(webDist, {
+      index: 'index.html', dotfiles: 'ignore', fallthrough: true,
+      setHeaders: (res, filePath) => { if (basename(filePath).toLowerCase() === 'index.html') res.setHeader('Set-Cookie', controlCookieHeader(this.token)); },
+    }));
     app.use(async (req, res, next) => {
       if (req.path === '/api' || req.path.startsWith('/api/')) { next(); return; }
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.status(405).json({ error: 'Method not allowed' }); return; }
@@ -598,6 +604,7 @@ export class ControlServer {
       try {
         const info = await stat(index);
         if (!info.isFile()) throw new Error('Missing index');
+        res.setHeader('Set-Cookie', controlCookieHeader(this.token));
         res.sendFile(index);
       } catch {
         res.status(503).type('text/plain').send(
@@ -616,7 +623,8 @@ export class ControlServer {
     // ── WebSocket upgrade ────────────────────────────────────────────
     this.server.on('upgrade', (req, socket, head) => {
       const protocols = String(req.headers['sec-websocket-protocol'] || '').split(',').map(s => s.trim());
-      if (req.url !== '/events' || !validOrigin(req.headers.origin) || !validToken(protocols[1], this.token) || protocols[0] !== 'trafficbot' || !['127.0.0.1', 'localhost'].includes(req.headers.host?.split(':')[0] || '') || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
+      const wsAuthorized = validToken(protocols[1], this.token) || validToken(tokenFromCookie(req.headers.cookie), this.token);
+      if (req.url !== '/events' || !validOrigin(req.headers.origin) || !wsAuthorized || protocols[0] !== 'trafficbot' || !['127.0.0.1', 'localhost'].includes(req.headers.host?.split(':')[0] || '') || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return;
       }
       if (this.wss.clients.size >= 16) { socket.destroy(); return; }

@@ -20,7 +20,8 @@ export function useControl(connection: Connection | null) {
     let timer: ReturnType<typeof setTimeout> | undefined
     function open() {
       try {
-        socket = new WebSocket(connection!.baseUrl.replace(/^http/, 'ws') + '/events', ['trafficbot', connection!.token])
+        const protocols = connection!.token ? ['trafficbot', connection!.token] : ['trafficbot']
+        socket = new WebSocket(connection!.baseUrl.replace(/^http/, 'ws') + '/events', protocols)
       } catch {
         return
       }

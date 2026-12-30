@@ -17,6 +17,23 @@ export function validToken(value: string | undefined, token: string): boolean {
   return candidate.length === expected.length && timingSafeEqual(candidate, expected);
 }
 
+/** HttpOnly loopback session cookie issued when the dashboard HTML is loaded. */
+export const CONTROL_COOKIE = 'tb_control';
+export function controlCookieHeader(token: string): string {
+  return `${CONTROL_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+}
+export function tokenFromCookie(header: string | undefined, name = CONTROL_COOKIE): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator === -1) continue;
+    if (part.slice(0, separator).trim() !== name) continue;
+    const raw = part.slice(separator + 1).trim();
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  }
+  return undefined;
+}
+
 /** Loopback origins of the same-process web dashboard, plus explicit CONTROL_WEB_ORIGINS overrides. */
 export function allowedControlOrigins(env = process.env): Set<string> {
   const origins = new Set<string>();

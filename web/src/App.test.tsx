@@ -12,6 +12,8 @@ const snapshot = {
   workers: [], sessions: [], queues: [],
 }
 
+const sockets: FakeWebSocket[] = []
+
 class FakeWebSocket {
   url: string
   protocols?: string | string[]
@@ -22,6 +24,7 @@ class FakeWebSocket {
   constructor(url: string, protocols?: string | string[]) {
     this.url = url
     this.protocols = protocols
+    sockets.push(this)
   }
   close() { /* no-op for tests */ }
   send() { /* no-op for tests */ }
@@ -35,14 +38,14 @@ function jsonResponse(body: unknown, status = 200) {
   } as Response
 }
 
-function mockFetch(expectedToken: string) {
+function mockFetch({ cookie = false, token = 'good-token' }: { cookie?: boolean; token?: string } = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
-    if (url.pathname === '/api/snapshot') {
-      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization
-      if (auth !== `Bearer ${expectedToken}`) return jsonResponse({ error: 'Unauthorized' }, 401)
-      return jsonResponse(snapshot)
-    }
+    const headers = (init?.headers as Record<string, string> | undefined) || {}
+    const cookieAuth = cookie && init?.credentials === 'include'
+    const bearerAuth = headers.Authorization === `Bearer ${token}`
+    if (!cookieAuth && !bearerAuth) return jsonResponse({ error: 'Unauthorized' }, 401)
+    if (url.pathname === '/api/snapshot') return jsonResponse(snapshot)
     if (url.pathname === '/api/campaigns' || url.pathname === '/api/metrics') return jsonResponse([])
     if (url.pathname === '/api/settings') return jsonResponse({})
     return jsonResponse({})
@@ -50,34 +53,45 @@ function mockFetch(expectedToken: string) {
 }
 
 afterEach(() => {
+  sockets.length = 0
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-describe('Web login token flow', () => {
-  test('rejects an invalid token with 401, shows the form again and stores nothing', async () => {
+describe('Web dashboard automatic session flow', () => {
+  test('auto-connects with the HttpOnly cookie session on load without showing a login form', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket)
-    vi.stubGlobal('fetch', mockFetch('good-token'))
+    const fetchMock = mockFetch({ cookie: true })
+    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
+
+    expect(await screen.findByText('Your browser infrastructure, at a glance.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Control token')).not.toBeInTheDocument()
+    const snapshotCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/snapshot'))
+    expect(snapshotCall?.[1]?.credentials).toBe('include')
+    expect((snapshotCall?.[1]?.headers as Record<string, string> | undefined)?.Authorization).toBeUndefined()
+    expect(sockets.some(s => Array.isArray(s.protocols) && s.protocols.length === 1 && s.protocols[0] === 'trafficbot')).toBe(true)
+  })
+
+  test('shows the optional token fallback after 401, rejects an invalid token and connects with a valid one', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const fetchMock = mockFetch({ cookie: false })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+
+    expect(await screen.findByLabelText('Control token')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Control token'), { target: { value: 'wrong-token' } })
     fireEvent.click(screen.getByRole('button', { name: /Kết nối/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent('401')
     expect(screen.getByLabelText('Control token')).toBeInTheDocument()
     expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull()
-  })
 
-  test('connects with a valid token, stores it, renders dashboard and disconnects clearing the token', async () => {
-    vi.stubGlobal('WebSocket', FakeWebSocket)
-    const fetchMock = mockFetch('good-token')
-    vi.stubGlobal('fetch', fetchMock)
-    render(<App />)
     fireEvent.change(screen.getByLabelText('Control token'), { target: { value: 'good-token' } })
     fireEvent.click(screen.getByRole('button', { name: /Kết nối/i }))
-
     expect(await screen.findByText('Your browser infrastructure, at a glance.')).toBeInTheDocument()
     expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('good-token')
-    const snapshotCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/snapshot'))
-    expect(snapshotCall?.[1]?.headers).toEqual({ Authorization: 'Bearer good-token' })
+    const tokenCall = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/snapshot') && (init?.headers as Record<string, string> | undefined)?.Authorization === 'Bearer good-token')
+    expect(tokenCall?.[1]?.credentials).toBe('include')
 
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(screen.getByRole('button', { name: /Ngắt kết nối/i }))
@@ -85,9 +99,16 @@ describe('Web login token flow', () => {
     expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull()
   })
 
-  test('restores a stored token on load and handles controller rejection by returning to login', async () => {
+  test('restores a stored Bearer token automatically and falls back to login when rejected', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket)
-    vi.stubGlobal('fetch', mockFetch('different-token'))
+    vi.stubGlobal('fetch', mockFetch({ cookie: false, token: 'stored-token' }))
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'stored-token')
+    render(<App />)
+    expect(await screen.findByText('Your browser infrastructure, at a glance.')).toBeInTheDocument()
+
+    vi.unstubAllGlobals()
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    vi.stubGlobal('fetch', mockFetch({ cookie: false, token: 'other-token' }))
     localStorage.setItem(TOKEN_STORAGE_KEY, 'stale-token')
     render(<App />)
     expect(await screen.findByLabelText('Control token')).toBeInTheDocument()
