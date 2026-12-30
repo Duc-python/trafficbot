@@ -27,6 +27,9 @@ export function allowedControlOrigins(env = process.env): Set<string> {
     origins.add(`http://localhost:${port}`);
     origins.add(`http://127.0.0.1:${port}`);
   }
+  // Vite dev server for the web dashboard (see web/vite.config.ts).
+  origins.add('http://localhost:5173');
+  origins.add('http://127.0.0.1:5173');
   for (const raw of (env.CONTROL_WEB_ORIGINS || '').split(',')) {
     const origin = raw.trim().replace(/\/$/, '');
     if (/^https?:\/\/[^/\s]+$/i.test(origin)) origins.add(origin);

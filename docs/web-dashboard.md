@@ -55,13 +55,13 @@ Paste that token into the dashboard login screen. The UI stores it locally and s
 
 ## Origins and CORS
 
-The controller accepts same-dashboard origins built from `CONTROL_PORT` (default `4782`): `http://localhost:<port>` and `http://127.0.0.1:<port>`. If you run the Vite dev server or another local tool, add its explicit origin through a comma-separated `CONTROL_WEB_ORIGINS` environment variable, for example:
+The controller accepts same-dashboard origins built from `CONTROL_PORT` (default `4782`): `http://localhost:<port>` and `http://127.0.0.1:<port>`. It also accepts the Vite dev server origins `http://localhost:5173` and `http://127.0.0.1:5173`, whose `/api` and `/events` requests proxy to `http://127.0.0.1:4782` (see `web/vite.config.ts`). For another local tool or port, add its explicit origin through a comma-separated `CONTROL_WEB_ORIGINS` environment variable, for example:
 
 ```bash
-CONTROL_WEB_ORIGINS=http://127.0.0.1:5173 npm run controller
+CONTROL_WEB_ORIGINS=http://127.0.0.1:5174 npm run controller
 ```
 
-Only explicit `http(s)://` origins are accepted; wildcard entries are ignored. The dashboard uses same-origin requests in production, so no override is needed there.
+Only explicit `http(s)://` origins are accepted; wildcard entries are ignored. The dashboard uses same-origin requests in production on port `4782`, so no override is needed there.
 
 ## Run workers
 

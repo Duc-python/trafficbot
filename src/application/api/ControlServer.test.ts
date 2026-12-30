@@ -94,6 +94,8 @@ test('installation token is persistent, private, and compared safely', async () 
       delete process.env.CONTROL_WEB_ORIGINS;
       expect(validOrigin('http://127.0.0.1:4782')).toBe(true);
       expect(validOrigin('http://localhost:4782')).toBe(true);
+      expect(validOrigin('http://127.0.0.1:5173')).toBe(true);
+      expect(validOrigin('http://localhost:5173')).toBe(true);
       expect(validOrigin('http://127.0.0.1:1420')).toBe(false);
       process.env.CONTROL_PORT = '5000';
       expect(validOrigin('http://127.0.0.1:5000')).toBe(true);
