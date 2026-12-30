@@ -19,7 +19,8 @@ export async function runLocalBatch(
       await run(index);
     } catch (error) {
       failures++;
-      hooks.onFailure?.(index, error);
+      // Failure diagnostics are best effort and must never abort the batch.
+      try { hooks.onFailure?.(index, error); } catch { /* ignore reporting errors */ }
     }
   }
   return failures;
