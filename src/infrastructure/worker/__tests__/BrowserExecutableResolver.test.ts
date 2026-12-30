@@ -68,6 +68,8 @@ describe('BrowserExecutableResolver', () => {
       const spy = jest.spyOn(fs, 'existsSync').mockImplementation((candidate: any) => String(candidate).endsWith('chrome.exe') && String(candidate).includes('Program Files'));
       const chrome = BrowserExecutableResolver.resolveExecutable('windows-chrome-1440', 'windows', null);
       expect(chrome).toMatch(/Program Files.*Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/);
+      // Engine passes process.platform() ('win32') rather than 'windows'.
+      expect(BrowserExecutableResolver.resolveExecutable(undefined, 'win32', null)).toMatch(/chrome\.exe$/i);
       const edgeSpy = spy.mockImplementation((candidate: any) => String(candidate).endsWith('msedge.exe'));
       const edge = BrowserExecutableResolver.resolveExecutable('windows-edge-1440', 'windows', null);
       expect(edge).toMatch(/Program Files.*Microsoft[\\/]Edge[\\/]Application[\\/]msedge\.exe$/);

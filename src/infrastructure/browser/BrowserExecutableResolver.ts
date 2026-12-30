@@ -3,12 +3,12 @@ import { join } from 'path';
 import { WorkerCapabilities } from '../../domain/entities/WorkerContract';
 
 export function localExecutableCandidates(browser: 'chrome' | 'edge', hostOS: string): string[] {
-  if (hostOS === 'windows') {
+  if (hostOS === 'windows' || hostOS === 'win32') {
     const roots = [process.env.PROGRAMFILES || 'C:\\Program Files', process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'].filter(Boolean);
     if (browser === 'edge') return roots.map(root => join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
     return roots.map(root => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
   }
-  if (hostOS === 'darwin') {
+  if (hostOS === 'darwin' || hostOS === 'macos') {
     return browser === 'edge'
       ? ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
       : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
