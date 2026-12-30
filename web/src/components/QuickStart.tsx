@@ -134,7 +134,7 @@ export function QuickStart({
       behaviorModel: 'generic',
       persistent: false,
       proxyMode: effectiveProxy,
-      ...(effectiveProxy === 'pool' ? { proxyIds: eligible.map(p => p.id) } : {}),
+      ...(effectiveProxy === 'pool' ? { proxySelection: 'all-enabled' as const } : {}),
       schedule: { mode: 'immediate' },
     }
     try {

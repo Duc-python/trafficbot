@@ -27,8 +27,12 @@ function headers(conn: Connection) {
 }
 
 async function failure(res: Response): Promise<ApiError> {
-  const err = await res.json().catch(() => ({})) as { error?: string }
-  const serverMessage = typeof err?.error === 'string' && err.error ? err.error : undefined
+  const err = await res.json().catch(() => ({})) as { error?: string; detail?: string }
+  const errorText = typeof err?.error === 'string' && err.error ? err.error : undefined
+  const detailText = typeof err?.detail === 'string' && err.detail ? err.detail : undefined
+  const serverMessage = detailText && errorText && detailText !== errorText
+    ? `${errorText}: ${detailText}`
+    : detailText ?? errorText
   return new ApiError(serverMessage ?? `HTTP ${res.status}`, res.status, serverMessage)
 }
 

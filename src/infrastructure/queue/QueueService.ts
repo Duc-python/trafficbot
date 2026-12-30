@@ -13,6 +13,28 @@ import { WorkerRegistry } from '../worker/WorkerRegistry';
 import { SessionTelemetry, failureSummary } from '../monitoring/SessionTelemetry';
 export type { TrafficJobData, TrafficJobInput } from '../../domain/entities/SessionContract';
 
+export const MAX_JOB_PROXY_POOL = 100;
+const PROXY_POOL_CURSOR_KEY = 'traffic:proxy-pool-cursor';
+
+/**
+ * Pick a bounded, deterministic batch from eligible proxies. The cursor advances
+ * between jobs so repeated sessions rotate across the whole store.
+ */
+export function selectProxyPoolBatch<T extends { id: string; enabled: boolean; status?: string }>(
+  proxies: T[],
+  offset: number,
+  limit: number = MAX_JOB_PROXY_POOL,
+): T[] {
+  const eligible = proxies
+    .filter(proxy => proxy.enabled && proxy.status !== 'unavailable')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (!eligible.length || limit < 1) return [];
+  const size = Math.min(Math.floor(limit), eligible.length);
+  const safeOffset = Number.isFinite(offset) ? Math.trunc(offset) : 0;
+  const start = ((safeOffset % eligible.length) + eligible.length) % eligible.length;
+  return Array.from({ length: size }, (_, index) => eligible[(start + index) % eligible.length]);
+}
+
 export class QueueService {
   private static redisConnection: IORedis | null = null;
   static getRedis() { return this.redisConnection; }
@@ -44,6 +66,12 @@ export class QueueService {
     return this.redisConnection?.status === 'ready' && (this.workers.length === 0 || this.workers.every(worker => worker.isRunning()));
   }
 
+  private static async nextProxyPoolOffset(step: number): Promise<number> {
+    if (!this.redisConnection) return 0;
+    const counter = Number(await this.redisConnection.incrby(PROXY_POOL_CURSOR_KEY, step));
+    return Number.isFinite(counter) ? Math.max(0, counter - step) : 0;
+  }
+
   private static getQueue(platform: string, deviceSerial?: string): Queue<TrafficJobData> {
     if (!this.redisConnection) throw new Error('Queue not initialized');
     const { QueueNameResolver } = require('./QueueNameResolver');
@@ -63,13 +91,36 @@ export class QueueService {
     if (!this.redisConnection) throw new Error('Queue not initialized');
     const jobData = sessionJobSchema.parse(data);
     if (jobData.proxyMode === 'pool') {
-      if (!jobData.proxyIds?.length) throw new Error('Campaign proxy pool is empty');
       const { proxyStore } = await import('../../application/proxies/ProxyStore');
-      jobData.proxyPool = await Promise.all(jobData.proxyIds.map(async id => {
-        const proxy = await proxyStore.get(id);
-        if (!proxy || !proxy.enabled || proxy.status === 'unavailable') throw new Error('Selected proxy unavailable');
-        return { id, maxConcurrentLeases: proxy.maxConcurrentLeases, proxy: { host: `${proxy.protocol}://${proxy.host}`, port: proxy.port, username: proxy.username, password: await proxyStore.getPassword(id) } };
-      }));
+      if (jobData.proxySelection === 'all-enabled') {
+        const offset = await this.nextProxyPoolOffset(MAX_JOB_PROXY_POOL);
+        const batch = selectProxyPoolBatch(await proxyStore.list(), offset, MAX_JOB_PROXY_POOL);
+        if (!batch.length) throw new Error('Campaign proxy pool is empty');
+        const pool: NonNullable<TrafficJobData['proxyPool']> = [];
+        for (const candidate of batch) {
+          const proxy = await proxyStore.get(candidate.id);
+          if (!proxy || !proxy.enabled || proxy.status === 'unavailable') continue;
+          pool.push({
+            id: proxy.id,
+            maxConcurrentLeases: proxy.maxConcurrentLeases,
+            proxy: {
+              host: `${proxy.protocol}://${proxy.host}`,
+              port: proxy.port,
+              username: proxy.username,
+              password: await proxyStore.getPassword(proxy.id),
+            },
+          });
+        }
+        if (!pool.length) throw new Error('Campaign proxy pool is unavailable');
+        jobData.proxyPool = pool;
+      } else {
+        if (!jobData.proxyIds?.length) throw new Error('Campaign proxy pool is empty');
+        jobData.proxyPool = await Promise.all(jobData.proxyIds.map(async id => {
+          const proxy = await proxyStore.get(id);
+          if (!proxy || !proxy.enabled || proxy.status === 'unavailable') throw new Error('Selected proxy unavailable');
+          return { id, maxConcurrentLeases: proxy.maxConcurrentLeases, proxy: { host: `${proxy.protocol}://${proxy.host}`, port: proxy.port, username: proxy.username, password: await proxyStore.getPassword(id) } };
+        }));
+      }
     }
     
     let platform = jobData.requirements?.platform;

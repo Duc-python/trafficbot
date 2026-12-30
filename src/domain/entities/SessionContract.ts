@@ -37,12 +37,13 @@ export const sessionJobSchema = z.object({
   campaignConcurrency: z.number().int().min(1).max(100).optional(),
   dispatchKey: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/).optional(),
   proxyMode: z.enum(['auto', 'direct', 'pool']).optional(),
+  proxySelection: z.enum(['ids', 'all-enabled']).optional(),
   proxyIds: z.array(z.string().uuid()).min(1).max(100).optional(),
   proxyPool: z.array(z.object({ id: z.string().uuid(), proxy: proxySchema, maxConcurrentLeases: z.number().int().positive().optional() })).min(1).max(100).optional(),
   scheduleId: z.string().optional(),
 }).strict().refine(data => !data.persistent || !!data.profileKey, 'Persistent sessions require a profile key')
   .refine(data => !['direct', 'pool'].includes(data.proxyMode || '') || !data.proxy, 'Explicit proxy conflicts with proxy mode')
-  .refine(data => data.proxyMode !== 'pool' || !!data.proxyIds?.length || !!data.proxyPool?.length, 'Selected proxy pool is empty');
+  .refine(data => data.proxyMode !== 'pool' || data.proxySelection === 'all-enabled' || !!data.proxyIds?.length || !!data.proxyPool?.length, 'Selected proxy pool is empty');
 export type TrafficJobData = z.infer<typeof sessionJobSchema>;
 export type TrafficJobInput = z.input<typeof sessionJobSchema>;
 export function proxyServer(proxy: z.infer<typeof proxySchema>): string {

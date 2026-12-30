@@ -2,14 +2,44 @@ import { campaignInput } from './CampaignInput';
 import { campaignJob } from './CampaignJob';
 import { CampaignRunner } from './CampaignRunner';
 import { CampaignStore } from './CampaignStore';
-import { QueueService } from '../../infrastructure/queue/QueueService';
+import { QueueService, selectProxyPoolBatch } from '../../infrastructure/queue/QueueService';
 import { circuitBreakerService } from './CircuitBreakerService';
 import type { CampaignView, ControlSnapshot, SessionView } from '../../domain/control/ControlContract';
 
 const base = { name: 'Local campaign', url: 'http://127.0.0.1/a', targets: ['http://127.0.0.1/a', 'http://127.0.0.1/b'], concurrency: 2, totalSessions: 3, durationMinutes: 0.01, intensity: 'low' as const, behaviorModel: 'generic' as const, persistent: false, proxyMode: 'direct' as const, schedule: { mode: 'immediate' as const } };
 test('validates targets, pool selection, persistent capacity and schedules', () => {
   expect(campaignInput.parse(base).targets).toHaveLength(2);
-  for (const invalid of [{ targets: ['file:///private'] }, { targets: ['https://name:secret@example.com'] }, { concurrency: 0 }, { persistent: true, profileKey: 'one', concurrency: 2 }, { proxyMode: 'pool', proxyIds: [] }, { schedule: { mode: 'interval', value: 'invalid' } }]) expect(() => campaignInput.parse({ ...base, ...invalid })).toThrow();
+  for (const invalid of [{ targets: ['file:///private'] }, { targets: ['https://name:secret@example.com'] }, { concurrency: 0 }, { persistent: true, profileKey: 'one', concurrency: 2 }, { proxyMode: 'pool', proxyIds: [] }, { proxyMode: 'pool', proxySelection: 'all-enabled', proxyIds: ['00000000-0000-4000-8000-000000000001'] }, { proxyMode: 'direct', proxySelection: 'all-enabled' }, { schedule: { mode: 'interval', value: 'invalid' } }]) expect(() => campaignInput.parse({ ...base, ...invalid })).toThrow();
+});
+test('supports all-enabled proxy selection without sending proxy ids in the job', () => {
+  const parsed = campaignInput.parse({ ...base, proxyMode: 'pool', proxySelection: 'all-enabled' });
+  expect(parsed).toMatchObject({ proxyMode: 'pool', proxySelection: 'all-enabled' });
+  expect(parsed.proxyIds).toBeUndefined();
+  const legacy = campaignInput.parse({ ...base, proxyMode: 'pool', proxyIds: ['00000000-0000-4000-8000-000000000001'] });
+  expect(legacy.proxySelection).toBe('ids');
+  expect(legacy.proxyIds).toHaveLength(1);
+  const campaign = { ...base, id: 'campaign', proxyMode: 'pool' as const, proxySelection: 'all-enabled' as const } as CampaignView;
+  const job = campaignJob(campaign, 0);
+  expect(job).toMatchObject({ proxyMode: 'pool', proxySelection: 'all-enabled' });
+  expect(job.proxyIds).toBeUndefined();
+});
+test('selects bounded rotating batches from large proxy pools', () => {
+  const proxies = Array.from({ length: 150 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    enabled: index % 50 !== 0,
+    status: index % 25 === 0 ? 'unavailable' : 'healthy',
+  }));
+  const eligible = proxies.filter(proxy => proxy.enabled && proxy.status !== 'unavailable');
+  const first = selectProxyPoolBatch(proxies, 0);
+  expect(first).toHaveLength(100);
+  expect(first.every(proxy => proxy.enabled && proxy.status !== 'unavailable')).toBe(true);
+  expect(new Set(first.map(proxy => proxy.id)).size).toBe(100);
+  const second = selectProxyPoolBatch(proxies, 100);
+  expect(second).toHaveLength(100);
+  const combined = new Set([...first, ...second].map(proxy => proxy.id));
+  expect(combined.size).toBe(Math.min(eligible.length, 200));
+  expect(selectProxyPoolBatch([], 0)).toEqual([]);
+  expect(selectProxyPoolBatch(proxies.filter(proxy => !proxy.enabled), 0)).toEqual([]);
 });
 test('rotates targets and preserves scheduling policy without accidentally retaining an inline proxy', () => {
   const campaign = { ...base, id: 'campaign', proxy: { host: 'legacy-proxy', port: 80, protocol: 'http' } } as CampaignView;

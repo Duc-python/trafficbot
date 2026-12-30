@@ -31,7 +31,7 @@ const proxy: PublicProxyDto = {
 
 const draftCampaign = (overrides: Partial<CampaignView> = {}): CampaignView => ({
   id: 'c1', name: 'Quick start · example.com', status: 'draft', url: 'https://example.com/landing',
-  targets: ['https://example.com/landing'], concurrency: 2, totalSessions: 5, proxyMode: 'pool', proxyIds: ['p1'],
+  targets: ['https://example.com/landing'], concurrency: 2, totalSessions: 5, proxyMode: 'pool', proxySelection: 'all-enabled',
   durationMinutes: 3, intensity: 'medium', behaviorModel: 'generic', persistent: false,
   schedule: { mode: 'immediate' },
   stats: { totalQueued: 0, totalCompleted: 0, totalFailed: 0, lastRunAt: null },
@@ -73,13 +73,14 @@ describe('QuickStart one-click campaign', () => {
       concurrency: 3,
       totalSessions: 7,
       proxyMode: 'pool',
-      proxyIds: ['p1'],
+      proxySelection: 'all-enabled',
       schedule: { mode: 'immediate' },
       durationMinutes: 3,
       intensity: 'medium',
       behaviorModel: 'generic',
       persistent: false,
     })))
+    expect(create.mock.calls[0][1].proxyIds).toBeUndefined()
     await waitFor(() => expect(setStatus).toHaveBeenCalledWith(connection, 'c1', 'active'))
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('Campaigns'))
     expect(onRefresh).toHaveBeenCalled()
@@ -151,5 +152,57 @@ describe('QuickStart one-click campaign', () => {
     expect(screen.getByLabelText('Target URL')).toHaveValue('https://saved.example/path')
     expect(screen.getByLabelText('Concurrency')).toHaveValue(4)
     expect(screen.getByLabelText('Total sessions')).toHaveValue(9)
+  })
+
+  test('sends proxySelection all-enabled instead of 4752 proxy IDs over fetch', async () => {
+    const proxies: PublicProxyDto[] = Array.from({ length: 4752 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      name: `Proxy ${index}`, protocol: 'http', host: `10.0.${Math.floor(index / 256)}.${index % 256}`, port: 8080,
+      enabled: true, status: 'healthy', consecutiveFailures: 0,
+    }))
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(input)
+      if (target.endsWith('/api/campaigns') && init?.method === 'POST') {
+        return { ok: true, status: 201, json: async () => draftCampaign() } as Response
+      }
+      if (target.includes('/api/campaigns/') && init?.method === 'PATCH') {
+        return { ok: true, status: 200, json: async () => draftCampaign({ status: 'active' }) } as Response
+      }
+      throw new Error(`Unexpected fetch ${init?.method} ${target}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      render(<QuickStart data={snapshot()} connection={connection} proxies={proxies} />)
+      expect(screen.getByLabelText('Proxy')).toHaveTextContent('Proxy pool · 4752 enabled')
+      fireEvent.change(screen.getByLabelText('Target URL'), { target: { value: 'https://example.com/landing' } })
+      fireEvent.click(screen.getByRole('button', { name: /Create & run campaign/i }))
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      const createCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/api/campaigns'))
+      expect(createCall).toBeTruthy()
+      const rawBody = String(createCall![1]?.body)
+      const payload = JSON.parse(rawBody)
+      expect(payload.proxyMode).toBe('pool')
+      expect(payload.proxySelection).toBe('all-enabled')
+      expect(payload.proxyIds).toBeUndefined()
+      expect(rawBody.length).toBeLessThan(2000)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('shows server error detail from a failed create request', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: false, status: 413,
+      json: async () => ({ error: 'Request body too large', detail: 'Request body exceeds the 1 MB limit; use proxySelection all-enabled.' }),
+    }) as Response)
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      render(<QuickStart data={snapshot()} connection={connection} proxies={[proxy]} />)
+      fireEvent.change(screen.getByLabelText('Target URL'), { target: { value: 'https://example.com/landing' } })
+      fireEvent.click(screen.getByRole('button', { name: /Create & run campaign/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('use proxySelection all-enabled')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

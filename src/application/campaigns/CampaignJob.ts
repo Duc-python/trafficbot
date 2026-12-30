@@ -7,7 +7,8 @@ export function campaignJob(campaign: CampaignView, sequence: number): TrafficJo
     intensity: campaign.intensity, behaviorModel: campaign.behaviorModel || 'generic', persistent: campaign.persistent,
     profileKey: campaign.profileKey, requirements: campaign.requirements, campaignId: campaign.id,
     campaignConcurrency: campaign.concurrency || 1, proxyMode: campaign.proxyMode,
-    proxyIds: campaign.proxyMode === 'pool' ? campaign.proxyIds : undefined,
+    proxySelection: campaign.proxyMode === 'pool' ? campaign.proxySelection ?? 'ids' : undefined,
+    proxyIds: campaign.proxyMode === 'pool' && campaign.proxySelection !== 'all-enabled' ? campaign.proxyIds : undefined,
     proxy: campaign.proxy && (!campaign.proxyMode || campaign.proxyMode === 'auto') ? { host: `${campaign.proxy.protocol}://${campaign.proxy.host}`, port: campaign.proxy.port } : undefined,
   };
 }
