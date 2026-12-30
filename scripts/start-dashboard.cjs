@@ -11,7 +11,8 @@ const path = require('node:path');
  */
 function buildPlan({ root, existsSync = fs.existsSync }) {
   const steps = [];
-  if (!existsSync(path.join(root, 'dist', 'controller.js'))) {
+  const backendArtifacts = ['controller.js', 'main.js'];
+  if (!backendArtifacts.every(file => existsSync(path.join(root, 'dist', file)))) {
     steps.push({ label: 'Build backend', args: ['run', 'build'] });
   }
   if (!existsSync(path.join(root, 'web', 'dist', 'index.html'))) {

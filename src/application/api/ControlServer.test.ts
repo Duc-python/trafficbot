@@ -68,7 +68,10 @@ test('installation token is persistent, private, and compared safely', async () 
     }
   });
   test('supports optional runtime auto-worker toggle and returns JSON error details', async () => {
-    const setAutoWorker = jest.fn(async (enabled: boolean) => enabled);
+    const setAutoWorker = jest.fn(async (enabled: boolean) => {
+      state.system.counts.workers = enabled ? 1 : 0;
+      return enabled;
+    });
     const automation = {
       autoRedis: true, redisManaged: false, autoWorker: false,
       localWorker: { enabled: false, running: false, pid: null, restarts: 0, capacity: 2, lastExitCode: null },
@@ -86,6 +89,10 @@ test('installation token is persistent, private, and compared safely', async () 
       expect(enabled.status).toBe(200);
       expect(await enabled.json()).toEqual({ enabled: true });
       expect(setAutoWorker).toHaveBeenCalledWith(true);
+      expect((await (await fetch(`${scopedUrl}/api/system`, { headers })).json()).counts.workers).toBe(1);
+      const disabled = await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
+      expect(await disabled.json()).toEqual({ enabled: false });
+      expect((await (await fetch(`${scopedUrl}/api/system`, { headers })).json()).counts.workers).toBe(0);
       const missing = await fetch(`${url}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
       expect(missing.status).toBe(404);
       expect(await missing.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
@@ -93,6 +100,46 @@ test('installation token is persistent, private, and compared safely', async () 
       expect(await badImport.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
     } finally {
       await scoped.stop();
+    }
+  });
+  test('updates automation proxyImport after manual import-local', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'trafficbot-proxy-status-'));
+    const file = join(dir, 'proxy.txt');
+    await writeFile(file, '1.2.3.4:8080\nbad-line\n');
+    const records: any[] = [];
+    jest.spyOn(proxyStore, 'list').mockImplementation(async () => records.map(({ password: _password, ...record }) => record));
+    jest.spyOn(proxyStore, 'add').mockImplementation(async record => {
+      const saved = { ...record, id: `proxy-${records.length + 1}` };
+      records.push(saved);
+      return saved as any;
+    });
+    let automation: any = {
+      autoRedis: true, redisManaged: true, autoWorker: true,
+      localWorker: { enabled: true, running: true, pid: 100, restarts: 0, capacity: 2, lastExitCode: null },
+      proxyImport: { enabled: true, file: null, imported: 0, skipped: 0, total: 0, at: null },
+      browserOpen: false,
+    };
+    const recordProxyImport = jest.fn((result: { source: string; imported: number; skipped: number; total: number }) => {
+      automation = {
+        ...automation,
+        proxyImport: { enabled: true, file: result.source, imported: result.imported, skipped: result.skipped, total: result.total, at: new Date().toISOString() },
+      };
+    });
+    const scoped = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, automation: () => automation, recordProxyImport, intervalMs: 60000 });
+    const scopedUrl = `http://127.0.0.1:${await scoped.start(0)}`;
+    try {
+      const response = await fetch(`${scopedUrl}/api/proxies/import-local`, {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ file }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ imported: 1, skipped: 1, total: 2, source: file });
+      expect(recordProxyImport).toHaveBeenCalledWith({ imported: 1, skipped: 1, total: 2, source: file });
+      const system = await (await fetch(`${scopedUrl}/api/system`, { headers })).json();
+      expect(system.automation.proxyImport).toMatchObject({ enabled: true, file, imported: 1, skipped: 1, total: 2 });
+      expect(system.automation.proxyImport.at).toEqual(expect.any(String));
+    } finally {
+      await scoped.stop();
+      await rm(dir, { recursive: true, force: true });
     }
   });
   test('imports local proxy files idempotently and rejects invalid paths', async () => {

@@ -30,6 +30,8 @@ export interface LocalServicesOptions {
   spawnRedis?: typeof nodeSpawn;
   spawnOpen?: typeof nodeSpawn;
   spawnWorker?: typeof nodeSpawn;
+  hostname?: string;
+  removeWorker?: (workerId: string) => Promise<void> | void;
   exists?: (path: string) => boolean;
   log?: WorkerSupervisorLogger;
   redisReadyTimeoutMs?: number;
@@ -220,6 +222,8 @@ export class LocalServices {
       env: this.env,
       exists: this.exists,
       spawnFn: options.spawnWorker,
+      hostname: options.hostname,
+      removeWorker: options.removeWorker,
       log: this.log,
     });
   }
@@ -250,6 +254,17 @@ export class LocalServices {
     if (enabled) this.supervisor.enable();
     else await this.supervisor.pause();
     return this.supervisor.status().enabled;
+  }
+
+  /** Record the latest proxy import (auto or manual API) for system.automation. */
+  recordProxyImport(result: ProxyImportResult): void {
+    this.proxyState = {
+      file: result.source,
+      imported: result.imported,
+      skipped: result.skipped,
+      total: result.total,
+      at: new Date().toISOString(),
+    };
   }
 
   /**
@@ -337,13 +352,7 @@ export class LocalServices {
         maxBytes: this.maxProxyBytes,
         log: this.log,
       });
-      this.proxyState = {
-        file: result.source,
-        imported: result.imported,
-        skipped: result.skipped,
-        total: result.total,
-        at: new Date().toISOString(),
-      };
+      this.recordProxyImport(result);
     } catch (error) {
       this.log.warn('Automatic proxy import failed', {
         error: error instanceof ProxyImportError ? error.message : 'unexpected error',

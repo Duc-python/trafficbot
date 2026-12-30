@@ -1,6 +1,8 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'child_process';
 import { existsSync } from 'fs';
+import { hostname as osHostname } from 'os';
 import { logger } from '../logging/logger';
+import { redactUrls } from '../logging/redact';
 
 export interface LocalWorkerStatus {
   enabled: boolean;
@@ -28,6 +30,9 @@ export interface WorkerSupervisorOptions {
   log?: WorkerSupervisorLogger;
   backoffMs?: number[];
   stopTimeoutMs?: number;
+  hostname?: string;
+  /** Remove the exited worker's Redis heartbeat key: receives `<hostname>-<pid>`. */
+  removeWorker?: (workerId: string) => Promise<void> | void;
 }
 
 export function workerPlatformFor(platform: NodeJS.Platform): 'windows' | 'macos' | 'linux' {
@@ -52,6 +57,8 @@ export class WorkerSupervisor {
   private readonly log: WorkerSupervisorLogger;
   private readonly backoffMs: number[];
   private readonly stopTimeoutMs: number;
+  private readonly hostname: string;
+  private readonly removeWorker?: (workerId: string) => Promise<void> | void;
   private child: ChildProcess | null = null;
   private restartTimer?: NodeJS.Timeout;
   private started = false;
@@ -71,6 +78,8 @@ export class WorkerSupervisor {
     };
     this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5000;
+    this.hostname = options.hostname ?? osHostname();
+    this.removeWorker = options.removeWorker;
   }
 
   status(): LocalWorkerStatus {
@@ -142,7 +151,7 @@ export class WorkerSupervisor {
     for (const line of text.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      this.log[level](`[local-worker] ${trimmed.slice(0, MAX_OUTPUT_LINE)}`);
+      this.log[level](`[local-worker] ${redactUrls(trimmed).slice(0, MAX_OUTPUT_LINE)}`);
     }
   }
 
@@ -150,6 +159,24 @@ export class WorkerSupervisor {
     if (this.child !== child) return;
     this.child = null;
     this.lastExitCode = code;
+    const pid = child.pid ?? null;
+    if (pid != null && this.removeWorker) {
+      const workerId = `${this.hostname}-${pid}`;
+      Promise.resolve()
+        .then(() => this.removeWorker!(workerId))
+        .catch(error => {
+          this.log.warn('Failed to remove stale local worker heartbeat', {
+            pid,
+            error: error instanceof Error ? error.message : 'unknown',
+          });
+        })
+        .finally(() => this.finishChildExit(code));
+      return;
+    }
+    this.finishChildExit(code);
+  }
+
+  private finishChildExit(code: number | null): void {
     const resolvers = this.stopResolvers.splice(0);
     if (this.stopping || !this.enabled) {
       for (const resolve of resolvers) resolve();

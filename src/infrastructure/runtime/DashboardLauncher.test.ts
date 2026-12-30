@@ -4,6 +4,7 @@ describe('dashboard launcher', () => {
   const root = 'C:\\repo';
   const exists = (...paths: string[]) => (candidate: string) => paths.includes(candidate);
   const controller = 'C:\\repo\\dist\\controller.js';
+  const main = 'C:\\repo\\dist\\main.js';
   const webIndex = 'C:\\repo\\web\\dist\\index.html';
   const webModules = 'C:\\repo\\web\\node_modules';
 
@@ -13,10 +14,19 @@ describe('dashboard launcher', () => {
       { label: 'Install web dependencies', args: ['--prefix', 'web', 'ci'] },
       { label: 'Build web dashboard', args: ['--prefix', 'web', 'run', 'build'] },
     ]);
-    expect(launcher.buildPlan({ root, existsSync: exists(controller, webModules) })).toEqual([
+    expect(launcher.buildPlan({ root, existsSync: exists(controller, main, webModules) })).toEqual([
       { label: 'Build web dashboard', args: ['--prefix', 'web', 'run', 'build'] },
     ]);
-    expect(launcher.buildPlan({ root, existsSync: exists(controller, webIndex) })).toEqual([]);
+    expect(launcher.buildPlan({ root, existsSync: exists(controller, main, webIndex) })).toEqual([]);
+  });
+
+  test('rebuilds backend when main.js or controller.js is missing', () => {
+    expect(launcher.buildPlan({ root, existsSync: exists(controller, webIndex) })).toEqual([
+      { label: 'Build backend', args: ['run', 'build'] },
+    ]);
+    expect(launcher.buildPlan({ root, existsSync: exists(main, webIndex) })).toEqual([
+      { label: 'Build backend', args: ['run', 'build'] },
+    ]);
   });
 
   test('sets automation defaults without overriding explicit toggles', () => {

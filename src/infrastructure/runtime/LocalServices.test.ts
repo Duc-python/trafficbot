@@ -19,6 +19,11 @@ import {
   type ProxyImportStore,
 } from './ProxyImporter';
 import { WorkerSupervisor, workerPlatformFor } from './WorkerSupervisor';
+import { WorkerRegistry } from '../worker/WorkerRegistry';
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
 
 function fakeChild(pid = 1000) {
   const child = new EventEmitter() as any;
@@ -271,6 +276,47 @@ describe('worker supervisor', () => {
     }
   });
 
+  test('removes stale worker heartbeat on crash before restarting and redacts worker logs', async () => {
+    jest.useFakeTimers();
+    try {
+      const first = fakeChild(401);
+      const second = fakeChild(402);
+      let spawnCount = 0;
+      const spawnFn = jest.fn(() => (++spawnCount === 1 ? first : second));
+      const removeWorker = jest.fn();
+      const log = { info: jest.fn(), warn: jest.fn() };
+      const supervisor = new WorkerSupervisor({
+        mainPath: 'dist/main.js', capacity: 2, hostname: 'host-a', removeWorker,
+        spawnFn: spawnFn as any, exists: () => true, log, backoffMs: [1000],
+      });
+      supervisor.start();
+      first.emit('exit', 1, null);
+      await flushMicrotasks();
+      expect(removeWorker).toHaveBeenCalledWith('host-a-401');
+      expect(supervisor.status()).toMatchObject({ running: false, restarts: 1, lastExitCode: 1 });
+      jest.advanceTimersByTime(1000);
+      expect(spawnFn).toHaveBeenCalledTimes(2);
+      expect(supervisor.status()).toMatchObject({ running: true, pid: 402 });
+      first.stdout.emit('data', Buffer.from('info: Session completed successfully {"id":"s1","status":200,"finalUrl":"http://alice:pw@host.test:8080/path?token=abc#frag","note":"keep"}\n'));
+      first.stderr.emit('data', Buffer.from('warn: click -> http://user:pass@other.test/about?secret=1\n'));
+      second.kill = jest.fn(() => { second.emit('exit', 0, 'SIGTERM'); });
+      await supervisor.stop();
+      const infoMessages = log.info.mock.calls.map(call => String(call[0]));
+      const warnMessages = log.warn.mock.calls.map(call => String(call[0]));
+      const all = [...infoMessages, ...warnMessages].join('\n');
+      expect(all).not.toContain('alice');
+      expect(all).not.toContain('token=abc');
+      expect(all).not.toContain('secret=1');
+      expect(all).not.toContain('user:pass');
+      expect(all).toContain('http://host.test:8080/path');
+      const jsonLine = infoMessages.find(message => message.includes('{'))!;
+      const parsed = JSON.parse(jsonLine.slice(jsonLine.indexOf('{')));
+      expect(parsed).toEqual({ id: 's1', status: 200, finalUrl: 'http://host.test:8080/path', note: 'keep' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('disabled supervisor does not start and clears pending restart on stop', async () => {
     const spawnFn = jest.fn();
     const disabled = new WorkerSupervisor({ mainPath: 'dist/main.js', capacity: 2, enabled: false, spawnFn: spawnFn as any, exists: () => true, log: { info: jest.fn(), warn: jest.fn() } });
@@ -293,6 +339,29 @@ describe('worker supervisor', () => {
       expect(spawn).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
+    }
+  });
+});
+
+describe('WorkerRegistry stale heartbeat filtering', () => {
+  test('filters workers whose heartbeat is older than the TTL', async () => {
+    const base = {
+      platform: 'windows', architecture: 'x64', browsers: [], containerized: false, mobile: false,
+      gpuAvailable: false, maxConcurrentSessions: 2, version: '2.1.0', protocolVersion: 1,
+    };
+    const fresh = JSON.stringify({ ...base, workerId: 'host-fresh', heartbeatAt: new Date().toISOString() });
+    const stale = JSON.stringify({ ...base, workerId: 'host-stale', heartbeatAt: new Date(Date.now() - 120000).toISOString() });
+    const fakeRedis = {
+      keys: jest.fn(async () => ['traffic:workers:host-fresh', 'traffic:workers:host-stale']),
+      mget: jest.fn(async () => [fresh, stale]),
+      pipeline: jest.fn(() => ({ exec: jest.fn(async () => []) })),
+    };
+    WorkerRegistry.initialize(fakeRedis as any);
+    try {
+      const workers = await WorkerRegistry.getAvailableWorkers();
+      expect(workers.map(worker => worker.workerId)).toEqual(['host-fresh']);
+    } finally {
+      await WorkerRegistry.close();
     }
   });
 });
@@ -340,6 +409,11 @@ describe('LocalServices automation status', () => {
       expect(status.localWorker).toEqual({ enabled: false, running: false, pid: null, restarts: 0, capacity: 2, lastExitCode: null });
       expect(status.proxyImport).toMatchObject({ enabled: true, file: resolve(proxyFile), imported: 2, skipped: 0, total: 2 });
       expect(status.proxyImport.at).toEqual(expect.any(String));
+      services.recordProxyImport({ imported: 4, skipped: 1, total: 5, source: 'C:\\tmp\\manual.txt' });
+      expect(services.automation.proxyImport).toMatchObject({
+        enabled: true, file: 'C:\\tmp\\manual.txt', imported: 4, skipped: 1, total: 5,
+      });
+      expect(services.automation.proxyImport.at).toEqual(expect.any(String));
       expect(JSON.stringify(logs)).not.toContain('alice');
       expect(JSON.stringify(logs)).not.toContain('s3cretPass');
       expect(spawnRedis).toHaveBeenCalledTimes(1);
@@ -352,11 +426,14 @@ describe('LocalServices automation status', () => {
     const child = fakeChild(777);
     child.kill = jest.fn((signal?: string) => { child.emit('exit', 0, signal ?? null); });
     const spawnWorker = jest.fn(() => child);
+    const removeWorker = jest.fn();
     const services = new LocalServices({
       env: { AUTO_WORKER: 'false', AUTO_IMPORT_PROXIES: 'false', AUTO_OPEN_BROWSER: 'false' },
       rootDir: tmpdir(),
       exists: () => true,
       spawnWorker: spawnWorker as any,
+      hostname: 'testhost',
+      removeWorker,
       log: { info: jest.fn(), warn: jest.fn() },
       store: { list: async () => [], add: async () => undefined },
     });
@@ -368,6 +445,7 @@ describe('LocalServices automation status', () => {
     expect(services.automation).toMatchObject({ autoWorker: true, localWorker: { enabled: true, running: true, pid: 777 } });
     await expect(services.setAutoWorker(false)).resolves.toBe(false);
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(removeWorker).toHaveBeenCalledWith('testhost-777');
     expect(services.automation).toMatchObject({ autoWorker: false, localWorker: { enabled: false, running: false, pid: null } });
     await services.stop();
   });

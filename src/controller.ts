@@ -17,11 +17,17 @@ async function start() {
     rootDir,
     mainPath: join(__dirname, 'main.js'),
     webDist: join(rootDir, 'web', 'dist'),
+    hostname: hostname(),
+    removeWorker: async workerId => {
+      const redis = QueueService.getRedis();
+      if (redis && redis.status === 'ready') await redis.del(`traffic:workers:${workerId}`);
+    },
   });
   const server = new ControlServer(undefined, {
     shutdown: stop,
     automation: () => services.automation,
     setAutoWorker: enabled => services.setAutoWorker(enabled),
+    recordProxyImport: result => services.recordProxyImport(result),
   });
   setLogCallback(info => {
     server.pushLog({

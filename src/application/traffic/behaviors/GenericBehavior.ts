@@ -5,6 +5,7 @@ import { BehaviorModel } from './BehaviorModel';
 import { BehaviorService } from '../../../infrastructure/browser/BehaviorService';
 import { Config } from '../../../infrastructure/config/config';
 import { logger } from '../../../infrastructure/logging/logger';
+import { redactUrl } from '../../../infrastructure/logging/redact';
 
 export class GenericBehavior implements BehaviorModel {
   readonly name = 'generic';
@@ -118,7 +119,7 @@ export class GenericBehavior implements BehaviorModel {
 
     if (clickResult) {
       await engine.navigate(clickResult.href);
-      logger.info(`Contextual click performed: "${clickResult.text}" -> ${clickResult.href}`);
+      logger.info(`Contextual click performed: "${clickResult.text}" -> ${redactUrl(clickResult.href)}`);
     } else {
       logger.debug('No suitable links found for contextual click.');
     }

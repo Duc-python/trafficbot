@@ -22,7 +22,7 @@ import { Config } from '../../infrastructure/config/config';
 import { CampaignRunner } from '../campaigns/CampaignRunner';
 import { campaignJob } from '../campaigns/CampaignJob';
 import { SessionTelemetry } from '../../infrastructure/monitoring/SessionTelemetry';
-import { discoverProxyImportFile, importProxiesFromFile, ProxyImportError, validateProxyImportFile } from '../../infrastructure/runtime/ProxyImporter';
+import { discoverProxyImportFile, importProxiesFromFile, ProxyImportError, validateProxyImportFile, type ProxyImportResult } from '../../infrastructure/runtime/ProxyImporter';
 
 export class ControlServer {
   private server: Server;
@@ -40,7 +40,7 @@ export class ControlServer {
   private reconciler: UpdateReconciler;
   private fleetPlanner: import('../fleet/FleetUpdatePlanner').FleetUpdatePlanner | null = null;
 
-  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string; automation?: () => SystemAutomationStatus; setAutoWorker?: (enabled: boolean) => Promise<boolean> | boolean } = {}) {
+  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string; automation?: () => SystemAutomationStatus; setAutoWorker?: (enabled: boolean) => Promise<boolean> | boolean; recordProxyImport?: (result: ProxyImportResult) => void } = {}) {
     this.runner = new ScheduleRunner(source, scheduleStore);
     this.campaigns = new CampaignRunner(source);
     this.reconciler = new UpdateReconciler(this.broadcast.bind(this));
@@ -84,7 +84,7 @@ export class ControlServer {
       }
       try {
         const enabled = await this.options.setAutoWorker((body as { enabled: boolean }).enabled);
-        void this.refresh();
+        await this.refresh().catch(() => undefined);
         res.json({ enabled });
       } catch {
         res.status(503).json({ error: 'Could not update local worker automation', detail: 'Check the controller logs for local worker errors' });
@@ -573,6 +573,8 @@ export class ControlServer {
         }
         const { proxyStore } = await import('../proxies/ProxyStore');
         const result = await importProxiesFromFile(file, { store: proxyStore });
+        this.options.recordProxyImport?.(result);
+        await this.refresh().catch(() => undefined);
         res.json(result);
       } catch (e) {
         if (e instanceof ProxyImportError) {
