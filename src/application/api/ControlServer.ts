@@ -5,7 +5,7 @@ import { AddressInfo } from 'net';
 import { readdir, readFile, stat } from 'fs/promises';
 import { basename, join, resolve } from 'path';
 import { sessionJobSchema } from '../../domain/entities/SessionContract';
-import { ControlEvent, ControlSnapshot, CampaignJobOptions, ProfileView, LogEntry, ScheduleJobOptions } from '../../domain/control/ControlContract';
+import { ControlEvent, ControlSnapshot, CampaignJobOptions, ProfileView, LogEntry, ScheduleJobOptions, SystemAutomationStatus } from '../../domain/control/ControlContract';
 import { ControlSource, RuntimeControlSource } from './ControlState';
 import { controlCookieHeader, loadControlToken, tokenFromCookie, validToken, validOrigin } from './ControlAuth';
 import { campaignStore } from '../campaigns/CampaignStore';
@@ -22,6 +22,7 @@ import { Config } from '../../infrastructure/config/config';
 import { CampaignRunner } from '../campaigns/CampaignRunner';
 import { campaignJob } from '../campaigns/CampaignJob';
 import { SessionTelemetry } from '../../infrastructure/monitoring/SessionTelemetry';
+import { discoverProxyImportFile, importProxiesFromFile, ProxyImportError, validateProxyImportFile } from '../../infrastructure/runtime/ProxyImporter';
 
 export class ControlServer {
   private server: Server;
@@ -39,7 +40,7 @@ export class ControlServer {
   private reconciler: UpdateReconciler;
   private fleetPlanner: import('../fleet/FleetUpdatePlanner').FleetUpdatePlanner | null = null;
 
-  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string } = {}) {
+  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string; automation?: () => SystemAutomationStatus } = {}) {
     this.runner = new ScheduleRunner(source, scheduleStore);
     this.campaigns = new CampaignRunner(source);
     this.reconciler = new UpdateReconciler(this.broadcast.bind(this));
@@ -535,12 +536,44 @@ export class ControlServer {
       } catch { res.status(502).json({ error: 'Proxy endpoint is unreachable' }); }
     });
 
+    app.post('/api/proxies/import-local', async (req, res) => {
+      try {
+        const body = req.body ?? {};
+        if (typeof body !== 'object' || Array.isArray(body)) { res.status(400).json({ error: 'Invalid request' }); return; }
+        const fileInput = (body as { file?: unknown }).file;
+        if (fileInput !== undefined && typeof fileInput !== 'string') { res.status(400).json({ error: 'Invalid proxy file path' }); return; }
+        let file: string;
+        if (typeof fileInput === 'string' && fileInput.trim() !== '') {
+          file = await validateProxyImportFile(fileInput);
+        } else {
+          const discovered = discoverProxyImportFile({ env: process.env });
+          if (!discovered) { res.status(404).json({ error: 'Proxy file not found' }); return; }
+          file = discovered;
+        }
+        const { proxyStore } = await import('../proxies/ProxyStore');
+        const result = await importProxiesFromFile(file, { store: proxyStore });
+        res.json(result);
+      } catch (e) {
+        if (e instanceof ProxyImportError) {
+          res.status(400).json({ error: e.message });
+        } else {
+          res.status(500).json({ error: 'Proxy import failed' });
+        }
+      }
+    });
+
     app.post('/api/proxies/bulk', async (req, res) => {
       try {
         const { proxyStore } = await import('../proxies/ProxyStore');
         const items = Array.isArray(req.body) ? req.body.map(item => proxyInput.parse(item)) : [];
+        const existing = await proxyStore.list();
+        const seen = new Set(existing.map(record => `${record.protocol}|${record.host.toLowerCase()}|${record.port}|${record.username ?? ''}`));
         let added = 0;
+        let skipped = 0;
         for (const item of items) {
+          const key = `${item.protocol}|${String(item.host).toLowerCase()}|${Number(item.port)}|${item.username ?? ''}`;
+          if (seen.has(key)) { skipped++; continue; }
+          seen.add(key);
           await proxyStore.add({
             name: item.name,
             protocol: item.protocol,
@@ -558,7 +591,7 @@ export class ControlServer {
           });
           added++;
         }
-        res.json({ added });
+        res.json({ added, skipped });
       } catch (e) {
         res.status(500).json({ error: String(e) });
       }
@@ -653,6 +686,7 @@ export class ControlServer {
 
   private async collect() {
     const next = await this.source.snapshot(); if (this.stopping) next.system.status = 'stopping';
+    if (this.options.automation) next.system.automation = this.options.automation();
     const previous = this.current; this.current = next;
     
     await this.reconciler.reconcileHeartbeats(next.workers);

@@ -1,13 +1,24 @@
+import { join, resolve } from 'path';
+import { hostname } from 'os';
 import { ControlServer } from './application/api/ControlServer';
 import { QueueService } from './infrastructure/queue/QueueService';
 import { Config } from './infrastructure/config/config';
 import { logger, setLogCallback } from './infrastructure/logging/logger';
+import { LocalServices } from './infrastructure/runtime/LocalServices';
 
 /** Management process. Existing workers continue to own all execution logic. */
 async function start() {
   let stopping = false;
   let retry: NodeJS.Timeout | undefined;
-  const server = new ControlServer(undefined, { shutdown: stop });
+  const rootDir = resolve(__dirname, '..');
+  const services = new LocalServices({
+    env: process.env,
+    argv: process.argv.slice(2),
+    rootDir,
+    mainPath: join(__dirname, 'main.js'),
+    webDist: join(rootDir, 'web', 'dist'),
+  });
+  const server = new ControlServer(undefined, { shutdown: stop, automation: () => services.automation });
   setLogCallback(info => {
     server.pushLog({
       ts: info.timestamp || new Date().toISOString(),
@@ -20,6 +31,12 @@ async function start() {
   async function stop() {
     if (stopping) return; stopping = true;
     if (retry) clearTimeout(retry);
+    const workerPid = services.localWorkerPid;
+    await services.stop();
+    if (workerPid) {
+      const redis = QueueService.getRedis();
+      if (redis && redis.status === 'ready') await redis.del(`traffic:workers:${hostname()}-${workerPid}`).catch(() => undefined);
+    }
     await server.stop();
     await QueueService.close(10000);
     // All owned resources have drained; compiled runtimes may retain HTTP internals.
@@ -34,6 +51,11 @@ async function start() {
     try { await QueueService.initialize(Config.REDIS_URL, 3000); if (stopping) await QueueService.close(1000); }
     catch { if (!stopping) retry = setTimeout(() => { void connect(); }, 5000); }
   }
-  void connect();
+  void (async () => {
+    await services.startRedis();
+    if (stopping) return;
+    void connect();
+    await services.start(port);
+  })().catch(error => logger.warn('Local automation startup failed', { error: error instanceof Error ? error.message : 'unexpected error' }));
 }
 if (require.main === module) void start().catch(() => { console.error('Controller startup failed; check port and token directory permissions.'); process.exitCode = 1; });

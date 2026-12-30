@@ -5,37 +5,65 @@ Trafficbot's management UI is a React single-page app built into `web/dist` and 
 ## Prerequisites
 
 - Node.js 22 or later
-- A running Redis instance reachable through `REDIS_URL` (default `redis://127.0.0.1:6379`)
-- Chrome installed for execution workers (only needed when running traffic)
+- Redis reachable through `REDIS_URL` (default `redis://127.0.0.1:6379`). If it is not running yet and the URL is loopback, the controller can start a local `redis-server` automatically.
+- Chrome or Edge installed for execution workers (only needed when running traffic)
 
-## Install and build
+## One-command start
 
-From the repository root:
+From the repository root, install dependencies once and run the dashboard launcher:
 
 ```bash
 npm ci
-npm run build
-npm --prefix web ci
-npm run build:web
-```
-
-`npm run build:web` runs `npm --prefix web run build` and writes the static assets to `web/dist`. If `web/` has not been merged into your branch yet, the controller still starts and returns a short build-instruction message on non-API routes.
-
-## Run the dashboard
-
-Start Redis, then start the controller:
-
-```bash
-npm run controller
-```
-
-Or rebuild the backend and start it in one step:
-
-```bash
 npm run dashboard
 ```
 
-Open `http://127.0.0.1:4782` and the dashboard connects automatically — no token copy/paste is needed. Override the port with `CONTROL_PORT` if needed, for example `CONTROL_PORT=4783 npm run controller`.
+`scripts/start-dashboard.cjs` checks for the build outputs and only does what is missing: `npm run build` when `dist/controller.js` is absent, `npm --prefix web ci` when `web/node_modules` is absent and `npm --prefix web run build` when `web/dist/index.html` is absent. It then runs `dist/controller.js --open` with inherited stdio and these defaults (all overridable): `AUTO_START_REDIS=true`, `AUTO_WORKER=true`, `AUTO_IMPORT_PROXIES=true`, `AUTO_OPEN_BROWSER=true`. `npm run go`, `npm run start:local` and `npm run up` are aliases. `npm run controller` still runs the raw controller directly, and `npm run build` / `npm run build:web` remain available for explicit rebuilds.
+
+No token entry or second terminal is required: Redis, local worker, proxy import and browser launch are controller-managed as described below.
+
+## Controller local automation
+
+All automatic services can be toggled with environment variables; defaults apply whenever the controller starts (`npm run dashboard` or `npm run controller`):
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `AUTO_START_REDIS` | `true` | When `REDIS_URL` is an unreachable loopback `redis://` URL, start a local Redis. |
+| `AUTO_WORKER` | `true` | Supervise one local execution worker as a controller child process. |
+| `AUTO_IMPORT_PROXIES` | `true` | Import a local proxy list into the proxy store at startup. |
+| `AUTO_OPEN_BROWSER` | `false` (launcher passes `--open`, making it `true`) | Open the dashboard with `cmd /c start` (Windows), `open` (macOS) or `xdg-open` (Linux) once `web/dist/index.html` exists. |
+| `AUTO_WORKER_CAPACITY` | `2` | `MAX_SESSIONS` / capacity for the supervised local worker. |
+| `PROXY_IMPORT_FILE` | — | Explicit proxy list file; otherwise `%USERPROFILE%\Desktop\proxy.txt` (`~/Desktop/proxy.txt`) is used when it exists. |
+| `REDIS_SERVER_PATH` | — | Explicit `redis-server` executable path before PATH/portable discovery. |
+
+- **Redis:** the controller probes Redis first. If unreachable, `AUTO_START_REDIS` is enabled and the URL is loopback without credentials, it finds `redis-server` via `REDIS_SERVER_PATH`, `PATH`, or `%USERPROFILE%\tools\redis\*\redis-server.exe` (`~/tools/redis/*/redis-server`). It spawns it detached/hidden with `--bind 127.0.0.1 --port <REDIS_URL port> --save "" --appendonly no --protected-mode yes`, waits up to about 5 seconds for `PING`, sets `redisManaged=true` when it started the server, and leaves it running when the controller stops. Failures log a warning and the controller keeps retrying the Redis connection every 5 seconds. External/remote Redis is never spawned or stopped.
+- **Local worker:** the controller spawns `process.execPath dist/main.js` with `BOT_ROLE=worker`, mapped `WORKER_PLATFORM` (`win32`→`windows`, `darwin`→`macos`, `linux`→`linux`), the resolved `REDIS_URL`, `MAX_SESSIONS=<AUTO_WORKER_CAPACITY>` and `CONTROL_API_ENABLED=false`. The worker registers through the existing Redis heartbeat (`traffic:workers:<hostname-pid>`), so no controller token is passed. Its stdout/stderr lines are forwarded to the controller logger as `[local-worker] ...`. Unexpected exits restart with backoff 1s, 2s, 5s, 10s, 20s, 30s and increment `restarts`; controller shutdown stops the child (and clears its heartbeat key) without restarting. Set `AUTO_WORKER=false` when running external workers manually (`npm run worker` works on Windows too).
+- **Proxy import:** when `AUTO_IMPORT_PROXIES` is enabled, the controller reads `PROXY_IMPORT_FILE` if set, otherwise `%USERPROFILE%\Desktop\proxy.txt` when present. Parsing uses the server `parseProxyList` (`host:port`, `host:port:user:pass`, `user:pass@host:port`, scheme forms; BOM/comments supported). Invalid lines, in-file duplicates and proxies already in the store are skipped, so repeated imports are idempotent. Added records use `name: "default"`, `enabled: true`, `status: "unknown"`. Only aggregate counts and the file path are logged; credentials are never logged or returned.
+- **Browser:** `--open` or `AUTO_OPEN_BROWSER=true` opens `http://127.0.0.1:<CONTROL_PORT>/` only when `web/dist/index.html` exists. An explicit `AUTO_OPEN_BROWSER=false` disables it even though the launcher passes `--open`.
+
+### Automation API contract
+
+`GET /api/system` and `GET /api/snapshot` keep all existing fields and add an optional `system.automation` block (also broadcast in snapshot events):
+
+```json
+{
+  "autoRedis": true,
+  "redisManaged": true,
+  "autoWorker": true,
+  "localWorker": {
+    "enabled": true, "running": true, "pid": 12345, "restarts": 0, "capacity": 2, "lastExitCode": null
+  },
+  "proxyImport": {
+    "enabled": true, "file": "C:\\Users\\me\\Desktop\\proxy.txt", "imported": 120, "skipped": 3, "total": 123, "at": "2026-12-30T12:00:00.000Z"
+  },
+  "browserOpen": true
+}
+```
+
+`POST /api/proxies/import-local` uses the normal Bearer/cookie auth. Body `{ "file": "<local path>" }` imports that local file; an empty body or omitted `file` discovers `PROXY_IMPORT_FILE` / Desktop `proxy.txt`. Only regular local files are accepted (URLs, UNC paths, directories and files larger than the `MAX_PROXY_LIST_BYTES` 10 MB limit are rejected with 400/404). Response: `{ "imported": number, "skipped": number, "total": number, "source": string }` where `total` counts candidate lines and `skipped = total - imported` (invalid lines, duplicates and proxies already stored). Passwords are never included in responses or logs.
+
+### Manual start and login behavior
+
+To run without the launcher, start the controller directly with `npm run controller` (or `node dist/controller.js --open`); the same automation defaults apply. Open `http://127.0.0.1:4782` and the dashboard connects automatically — no token copy/paste is needed. Override the port with `CONTROL_PORT` if needed, for example `CONTROL_PORT=4783 npm run controller`.
 
 When the browser loads the dashboard HTML (`GET /` or an SPA route) from loopback, the controller issues an `HttpOnly; SameSite=Strict; Path=/` session cookie named `tb_control`. The dashboard uses `fetch(..., { credentials: 'include' })` and the WebSocket handshake automatically sends that cookie; the cookie is never readable from JavaScript. If the browser cannot use the cookie session (for example the cookie is missing or rejected), the dashboard falls back to an optional manual token form.
 
@@ -68,13 +96,13 @@ Only explicit `http(s)://` origins are accepted; wildcard entries are ignored. T
 
 ## Run workers
 
-Start at least one execution worker separately from the controller:
+With the default `AUTO_WORKER=true` the controller starts and supervises a local worker for you, so no second terminal is needed. To run workers externally instead, set `AUTO_WORKER=false` and start one manually:
 
 ```bash
 npm run worker
 ```
 
-On Windows, use `npm run worker:windows` or set `BOT_ROLE=worker` and `WORKER_PLATFORM=windows` with your environment as needed. Workers share the controller's `REDIS_URL`. Once a worker is online, campaigns, schedules and manual sessions submitted from the dashboard are dispatched and executed by workers, with live status over the WebSocket feed.
+The cross-platform wrapper sets `BOT_ROLE=worker` and supports Windows cmd/PowerShell; `npm run worker:windows` explicitly advertises the Windows platform, and `node dist/main.js --role worker` works directly too. Enrolled workers load `role: "worker"` from their config, and standalone `trafficbot-worker-*` binaries default to the worker role so they never enqueue phantom sessions. Workers share the controller's `REDIS_URL` and register through the Redis heartbeat. Once a worker is online, campaigns, schedules and manual sessions submitted from the dashboard are dispatched and executed by workers, with live status over the WebSocket feed. If no compatible worker is online, session submission returns a conflict instead of routing the job to an unusable default queue.
 
 ## Dashboard sections
 

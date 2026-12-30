@@ -9,6 +9,7 @@ import { controlCookieHeader, loadControlToken, tokenFromCookie, validOrigin, va
 import { publicUrl } from './ControlState';
 import { QueueService } from '../../infrastructure/queue/QueueService';
 import { EnrollmentService } from '../../infrastructure/worker/EnrollmentService';
+import { proxyStore } from '../proxies/ProxyStore';
 
 test('installation token is persistent, private, and compared safely', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'trafficbot-auth-'));
@@ -43,6 +44,69 @@ test('installation token is persistent, private, and compared safely', async () 
     const response = await fetch(`${url}/api/workers/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'b'.repeat(64) }) });
     expect(response.status).toBe(200); expect(consume).toHaveBeenCalledWith('b'.repeat(64));
     expect((await fetch(`${url}/api/workers`)).status).toBe(401);
+  });
+  test('exposes local automation status in system and snapshot responses', async () => {
+    const automation = {
+      autoRedis: true,
+      redisManaged: true,
+      autoWorker: true,
+      localWorker: { enabled: true, running: true, pid: 1234, restarts: 1, capacity: 2, lastExitCode: 0 },
+      proxyImport: { enabled: true, file: null, imported: 0, skipped: 0, total: 0, at: null },
+      browserOpen: false,
+    };
+    const scoped = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, automation: () => automation, intervalMs: 60000 });
+    const scopedUrl = `http://127.0.0.1:${await scoped.start(0)}`;
+    try {
+      const system = await (await fetch(`${scopedUrl}/api/system`, { headers })).json();
+      expect(system.automation).toEqual(automation);
+      expect(system.application).toBe('trafficbot');
+      expect(system.counts).toEqual(state.system.counts);
+      const snapshot = await (await fetch(`${scopedUrl}/api/snapshot`, { headers })).json();
+      expect(snapshot.system.automation).toEqual(automation);
+    } finally {
+      await scoped.stop();
+    }
+  });
+  test('imports local proxy files idempotently and rejects invalid paths', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'trafficbot-proxy-api-'));
+    const file = join(dir, 'proxy.txt');
+    await writeFile(file, '1.2.3.4:8080\n5.6.7.8:3128:user:pass\nbad-line\n');
+    const records: any[] = [];
+    jest.spyOn(proxyStore, 'list').mockImplementation(async () => records.map(({ password: _password, ...record }) => record));
+    jest.spyOn(proxyStore, 'add').mockImplementation(async record => {
+      const saved = { ...record, id: `proxy-${records.length + 1}` };
+      records.push(saved);
+      return saved as any;
+    });
+    const importLocal = (body?: unknown) => fetch(`${url}/api/proxies/import-local`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    try {
+      expect((await fetch(`${url}/api/proxies/import-local`, { method: 'POST' })).status).toBe(401);
+      const first = await importLocal({ file });
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ imported: 2, skipped: 1, total: 3, source: file });
+      const second = await importLocal({ file });
+      expect(await second.json()).toEqual({ imported: 0, skipped: 3, total: 3, source: file });
+      const bulk = await fetch(`${url}/api/proxies/bulk`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify([
+          { protocol: 'http', host: '1.2.3.4', port: 8080 },
+          { protocol: 'http', host: '9.9.9.9', port: 80, username: 'u2', password: 'p2' },
+        ]),
+      });
+      expect(bulk.status).toBe(200);
+      expect(await bulk.json()).toEqual({ added: 1, skipped: 1 });
+      expect((await importLocal({ file: 'http://example.com/proxy.txt' })).status).toBe(400);
+      expect((await importLocal({ file: dir })).status).toBe(400);
+      expect((await importLocal({ file: join(dir, 'missing.txt') })).status).toBe(400);
+      expect((await importLocal({ file: 42 })).status).toBe(400);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   test('settings reject arbitrary keys and profile deletion rejects traversal', async () => {
     expect((await fetch(`${url}/api/settings`, { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeOptions: '--inspect' }) })).status).toBe(400);

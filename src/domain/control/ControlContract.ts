@@ -27,10 +27,35 @@ export interface SessionEvent {
 }
 export interface SessionDiagnostics { events: SessionEvent[]; screenshot?: string }
 export interface QueueView { id: string; platform: Platform; label: string; deviceSerial?: string; waiting: number; active: number; completed: number; failed: number; delayed: number }
+export interface LocalWorkerAutomationStatus {
+  enabled: boolean;
+  running: boolean;
+  pid: number | null;
+  restarts: number;
+  capacity: number;
+  lastExitCode: number | null;
+}
+export interface ProxyImportAutomationStatus {
+  enabled: boolean;
+  file: string | null;
+  imported: number;
+  skipped: number;
+  total: number;
+  at: string | null;
+}
+export interface SystemAutomationStatus {
+  autoRedis: boolean;
+  redisManaged: boolean;
+  autoWorker: boolean;
+  localWorker: LocalWorkerAutomationStatus;
+  proxyImport: ProxyImportAutomationStatus;
+  browserOpen: boolean;
+}
 export interface SystemView {
   application: 'trafficbot'; apiVersion: 1; status: 'healthy' | 'degraded' | 'stopping';
   redis: 'ready' | 'unavailable'; uptimeSeconds: number; platform: string; updatedAt: string;
   counts: { active: number; queued: number; completedToday: number; failed: number; workers: number; capacity: number };
+  automation?: SystemAutomationStatus;
 }
 export interface ControlSnapshot { system: SystemView; workers: WorkerView[]; sessions: SessionView[]; queues: QueueView[] }
 export type ControlEvent = { type: 'snapshot'; data: ControlSnapshot }
