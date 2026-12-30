@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 
@@ -32,6 +33,41 @@ function parseCapacity(value: string | undefined): number {
 }
 
 /**
+ * Deterministic proxy.txt lookup order: regular Desktop first, then a
+ * OneDrive-redirected Desktop (OneDrive, OneDriveConsumer, OneDriveCommercial).
+ */
+export function defaultProxyImportCandidates(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDirectory: string = homedir(),
+): string[] {
+  const oneDrive = env.OneDrive?.trim() || join(homeDirectory, 'OneDrive');
+  const raw = [
+    join(homeDirectory, 'Desktop', 'proxy.txt'),
+    join(oneDrive, 'Desktop', 'proxy.txt'),
+  ];
+  const consumer = env.OneDriveConsumer?.trim();
+  if (consumer) raw.push(join(consumer, 'Desktop', 'proxy.txt'));
+  const commercial = env.OneDriveCommercial?.trim();
+  if (commercial) raw.push(join(commercial, 'Desktop', 'proxy.txt'));
+  const seen = new Set<string>();
+  return raw.filter(candidate => {
+    const key = resolve(candidate);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** First existing default candidate, falling back to the regular Desktop path. */
+export function resolveDefaultProxyImportFile(
+  options: { env?: NodeJS.ProcessEnv; homeDirectory?: string; exists?: (path: string) => boolean } = {},
+): string {
+  const candidates = defaultProxyImportCandidates(options.env, options.homeDirectory);
+  const exists = options.exists ?? existsSync;
+  return candidates.find(candidate => exists(candidate)) ?? candidates[0];
+}
+
+/**
  * Resolves the local automation toggles used by the controller.
  * AUTO_OPEN_BROWSER, when explicitly set, wins over the --open flag so the
  * launcher can always pass --open while operators can still disable it.
@@ -53,7 +89,7 @@ export function resolveAutomationConfig(
     workerCapacity: parseCapacity(env.AUTO_WORKER_CAPACITY),
     redisServerPath: env.REDIS_SERVER_PATH?.trim() || undefined,
     proxyImportFile: env.PROXY_IMPORT_FILE?.trim() || undefined,
-    defaultProxyImportFile: join(homeDirectory, 'Desktop', 'proxy.txt'),
+    defaultProxyImportFile: resolveDefaultProxyImportFile({ env, homeDirectory }),
   };
 }
 

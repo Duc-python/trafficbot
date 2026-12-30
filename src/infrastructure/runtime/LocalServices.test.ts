@@ -189,6 +189,84 @@ describe('local proxy import', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('discovers OneDrive-redirected Desktop/proxy.txt while explicit PROXY_IMPORT_FILE still wins', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tb-proxy-onedrive-'));
+    try {
+      const home = join(dir, 'home');
+      const desktopDir = join(home, 'Desktop');
+      const oneDrive = join(dir, 'OneDrive');
+      const oneDriveDesktop = join(oneDrive, 'Desktop');
+      mkdirSync(desktopDir, { recursive: true });
+      mkdirSync(oneDriveDesktop, { recursive: true });
+      const desktopFile = join(desktopDir, 'proxy.txt');
+      const oneDriveFile = join(oneDriveDesktop, 'proxy.txt');
+      writeFileSync(oneDriveFile, '1.2.3.4:8080\n');
+
+      // Regular Desktop wins whenever it exists, even if OneDrive env is set.
+      writeFileSync(desktopFile, '1.2.3.4:8080\n');
+      expect(discoverProxyImportFile({ env: { OneDrive: oneDrive }, homeDirectory: home })).toBe(desktopFile);
+
+      // OneDrive env fallback when home Desktop/proxy.txt is missing.
+      rmSync(desktopFile);
+      expect(discoverProxyImportFile({ env: { OneDrive: oneDrive }, homeDirectory: home })).toBe(oneDriveFile);
+
+      // homedir()/OneDrive fallback when OneDrive env is not set.
+      const home2 = join(dir, 'home2');
+      const nestedDesktop = join(home2, 'OneDrive', 'Desktop');
+      mkdirSync(nestedDesktop, { recursive: true });
+      const nestedFile = join(nestedDesktop, 'proxy.txt');
+      writeFileSync(nestedFile, '1.2.3.4:8080\n');
+      expect(discoverProxyImportFile({ env: {}, homeDirectory: home2 })).toBe(nestedFile);
+      expect(resolveAutomationConfig({}, [], home2).defaultProxyImportFile).toBe(nestedFile);
+
+      // OneDriveConsumer / OneDriveCommercial are only used when set and reachable.
+      const consumer = join(dir, 'consumer');
+      const consumerFile = join(consumer, 'Desktop', 'proxy.txt');
+      mkdirSync(join(consumer, 'Desktop'), { recursive: true });
+      writeFileSync(consumerFile, '1.2.3.4:8080\n');
+      expect(discoverProxyImportFile({
+        env: { OneDrive: join(dir, 'missing-onedrive'), OneDriveConsumer: consumer },
+        homeDirectory: join(dir, 'missing-home'),
+      })).toBe(consumerFile);
+
+      const commercial = join(dir, 'commercial');
+      const commercialFile = join(commercial, 'Desktop', 'proxy.txt');
+      mkdirSync(join(commercial, 'Desktop'), { recursive: true });
+      writeFileSync(commercialFile, '1.2.3.4:8080\n');
+      expect(discoverProxyImportFile({
+        env: {
+          OneDrive: join(dir, 'missing-onedrive'),
+          OneDriveConsumer: join(dir, 'missing-consumer'),
+          OneDriveCommercial: commercial,
+        },
+        homeDirectory: join(dir, 'missing-home'),
+      })).toBe(commercialFile);
+
+      // Explicit PROXY_IMPORT_FILE wins; a missing explicit path returns null without fallback.
+      const explicit = join(dir, 'explicit.txt');
+      writeFileSync(explicit, '2.3.4.5:8080\n');
+      expect(discoverProxyImportFile({
+        env: { OneDrive: oneDrive, PROXY_IMPORT_FILE: explicit },
+        homeDirectory: home,
+      })).toBe(resolve(explicit));
+      expect(discoverProxyImportFile({
+        env: { OneDrive: oneDrive, PROXY_IMPORT_FILE: join(dir, 'missing.txt') },
+        homeDirectory: home,
+      })).toBeNull();
+
+      // Duplicate candidate paths are only probed once.
+      const checked: string[] = [];
+      expect(discoverProxyImportFile({
+        env: { OneDrive: join(home, 'OneDrive') },
+        homeDirectory: home,
+        exists: path => { checked.push(path); return false; },
+      })).toBeNull();
+      expect(checked).toEqual([join(home, 'Desktop', 'proxy.txt'), join(home, 'OneDrive', 'Desktop', 'proxy.txt')]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('browser open', () => {
