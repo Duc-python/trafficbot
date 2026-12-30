@@ -97,7 +97,7 @@ npm run audit:fingerprint -- pixelscan --external --persistent
 npm run audit:fingerprint -- fingerprintjs --external --persistent
 ```
 
-The default is a visible browser. Add `--headless` only when no display is available. Reports are written under ignored `logs/fingerprint-audits/`; inspect the website's result separately. The command collects document signals after ten seconds, leaves a headed browser open another thirty seconds, and exits nonzero for a local consistency failure. Cross-origin top-level redirects remain blocked. Service consent flows, CSP or availability may prevent a complete audit; no bypass or automatic positive verdict is implemented. `test:fingerprint`, `verify_stealth.ts` and `scripts/verify-hardening.ts` delegate to this same opt-in CLI.
+The default is a visible browser. Add `--headless` only when no display is available. Reports are written under ignored `logs/fingerprint-audits/`; inspect the website's result separately. The command collects document signals after ten seconds, leaves a headed browser open another thirty seconds, and exits nonzero for a local consistency failure. Cross-origin top-level redirects remain blocked. Service consent flows, CSP or availability may prevent a complete audit; no bypass or automatic positive verdict is implemented. `npm run test:fingerprint` is a compatibility alias that delegates to this same opt-in CLI.
 
 The CLI honors `BROWSER_PROFILE`, proxy and location settings from configuration. Persistence is selected with `--persistent` and uses a separate `fingerprint-audit` key under `SESSIONS_DATA_DIR`.
 

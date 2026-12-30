@@ -15,8 +15,12 @@ sessions/
 /updater
 /updater.pub
 *.key
+*.pem
+*.crt
 *.p12
 *.pfx
+.eslintcache
+*.heapsnapshot
 
 # Logs
 logs/
