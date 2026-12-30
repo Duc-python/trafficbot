@@ -27,8 +27,8 @@ async function start() {
   }
   process.once('SIGINT', () => { void stop(); });
   process.once('SIGTERM', () => { void stop(); });
-  await server.start(Number(process.env.CONTROL_PORT || 4782));
-  logger.info('Desktop controller listening on loopback');
+  const port = await server.start(Number(process.env.CONTROL_PORT || 4782));
+  logger.info(`Controller and web dashboard listening on http://127.0.0.1:${port} (authenticate with the token in ~/.trafficbot/control-token)`);
   async function connect() {
     if (stopping) return;
     try { await QueueService.initialize(Config.REDIS_URL, 3000); if (stopping) await QueueService.close(1000); }

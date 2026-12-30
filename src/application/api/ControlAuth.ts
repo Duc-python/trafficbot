@@ -16,5 +16,27 @@ export function validToken(value: string | undefined, token: string): boolean {
   const candidate = Buffer.from(value || ''); const expected = Buffer.from(token);
   return candidate.length === expected.length && timingSafeEqual(candidate, expected);
 }
-export const controlOrigins = new Set(['http://localhost:1420', 'http://127.0.0.1:1420', 'tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost']);
-export function validOrigin(origin?: string): boolean { return !origin || controlOrigins.has(origin); }
+
+/** Loopback origins of the same-process web dashboard, plus explicit CONTROL_WEB_ORIGINS overrides. */
+export function allowedControlOrigins(env = process.env): Set<string> {
+  const origins = new Set<string>();
+  const ports = new Set<string>(['4782']);
+  const configuredPort = (env.CONTROL_PORT || '').trim();
+  if (/^\d+$/.test(configuredPort)) ports.add(configuredPort);
+  for (const port of ports) {
+    origins.add(`http://localhost:${port}`);
+    origins.add(`http://127.0.0.1:${port}`);
+  }
+  for (const raw of (env.CONTROL_WEB_ORIGINS || '').split(',')) {
+    const origin = raw.trim().replace(/\/$/, '');
+    if (/^https?:\/\/[^/\s]+$/i.test(origin)) origins.add(origin);
+  }
+  return origins;
+}
+
+export const controlOrigins = allowedControlOrigins();
+
+export function validOrigin(origin?: string): boolean {
+  if (!origin) return true;
+  return allowedControlOrigins().has(origin) || controlOrigins.has(origin);
+}

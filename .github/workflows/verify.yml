@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux (Backend, Desktop, Docker & E2E)
+    name: Linux (Backend, Docker & E2E)
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -41,10 +41,8 @@ jobs:
           node-version: '22'
           cache: npm
 
-      - name: Install backend and desktop dependencies
-        run: |
-          npm ci
-          npm ci --prefix apps/desktop
+      - name: Install backend dependencies
+        run: npm ci
 
       - name: Verify Redis connectivity
         run: |
@@ -64,12 +62,6 @@ jobs:
 
       - name: Run backend unit tests
         run: npm test -- --runInBand
-
-      - name: Lint, test, and build desktop UI
-        run: |
-          npm --prefix apps/desktop run lint
-          npm --prefix apps/desktop test
-          npm --prefix apps/desktop run build
 
       - name: Run Redis, campaign, and control integration tests
         run: |

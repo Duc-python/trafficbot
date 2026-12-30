@@ -7,9 +7,7 @@ const forbidden = files.filter(path =>
   || /(^|\/)updater(\.pub)?$/.test(path)
   || /^trafficbot-worker(?:[.-]|$)/.test(path)
   || /(^|\/)test-puppeteer-dir[^/]*\//.test(path)
-  || /_HEAD\.ts$/.test(path)
-  || /^apps\/desktop\/src-tauri\/(target|gen)\//.test(path)
-  || /^apps\/desktop\/src-tauri\/engine\/(?!\.gitkeep$)/.test(path));
+  || /_HEAD\.ts$/.test(path));
 if (forbidden.length || !files.includes('package-lock.json')) {
   console.error(`Generated/sensitive paths tracked: ${forbidden.length}; lockfile tracked: ${files.includes('package-lock.json')}`);
   process.exit(1);

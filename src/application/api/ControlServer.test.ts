@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
 import { get } from 'http';
-import { mkdtemp, readFile, stat } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { ControlServer } from './ControlServer';
@@ -17,7 +17,8 @@ test('installation token is persistent, private, and compared safely', async () 
   expect(await readFile(join(directory, 'control-token'), 'utf8')).toBe(first);
   if (process.platform !== 'win32') expect((await stat(join(directory, 'control-token'))).mode & 0o777).toBe(0o600);
   expect(validToken(first, first)).toBe(true); expect(validToken('x', first)).toBe(false);
-  expect(validOrigin('https://evil.example')).toBe(false); expect(validOrigin('tauri://localhost')).toBe(true);
+  expect(validOrigin('https://evil.example')).toBe(false); expect(validOrigin('http://127.0.0.1:4782')).toBe(true);
+  expect(validOrigin('http://127.0.0.1:1420')).toBe(false);
   expect(publicUrl('https://name:secret@example.com/page?token=secret#secret')).toBe('https://example.com/page');
 });
 
@@ -84,5 +85,67 @@ test('installation token is persistent, private, and compared safely', async () 
   test('rejects an unauthenticated WebSocket', async () => {
     const ws = new WebSocket(url.replace('http:', 'ws:') + '/events');
     await expect(new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); })).rejects.toThrow('401');
+  });
+  test('accepts dashboard loopback origins and CONTROL_WEB_ORIGINS overrides', async () => {
+    const previousPort = process.env.CONTROL_PORT;
+    const previousOrigins = process.env.CONTROL_WEB_ORIGINS;
+    try {
+      delete process.env.CONTROL_PORT;
+      delete process.env.CONTROL_WEB_ORIGINS;
+      expect(validOrigin('http://127.0.0.1:4782')).toBe(true);
+      expect(validOrigin('http://localhost:4782')).toBe(true);
+      expect(validOrigin('http://127.0.0.1:1420')).toBe(false);
+      process.env.CONTROL_PORT = '5000';
+      expect(validOrigin('http://127.0.0.1:5000')).toBe(true);
+      process.env.CONTROL_WEB_ORIGINS = 'http://127.0.0.1:5173, javascript:alert(1)';
+      expect(validOrigin('http://127.0.0.1:5173')).toBe(true);
+      expect(validOrigin('javascript:alert(1)')).toBe(false);
+      expect((await fetch(`${url}/api/system`, { headers: { ...headers, Origin: 'http://127.0.0.1:4782' } })).status).toBe(200);
+      expect((await fetch(`${url}/api/system`, { headers: { ...headers, Origin: 'http://127.0.0.1:1420' } })).status).toBe(403);
+    } finally {
+      if (previousPort === undefined) delete process.env.CONTROL_PORT; else process.env.CONTROL_PORT = previousPort;
+      if (previousOrigins === undefined) delete process.env.CONTROL_WEB_ORIGINS; else process.env.CONTROL_WEB_ORIGINS = previousOrigins;
+    }
+  });
+  test('serves built dashboard assets and SPA fallback while guarding the API', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'trafficbot-web-'));
+    await mkdir(join(directory, 'assets'), { recursive: true });
+    await writeFile(join(directory, 'index.html'), '<!doctype html><div id="root">dashboard shell</div>');
+    await writeFile(join(directory, 'assets', 'app.js'), 'console.log("dashboard bundle");');
+    const webServer = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, shutdown, intervalMs: 60000, webDist: directory });
+    try {
+      const webUrl = `http://127.0.0.1:${await webServer.start(0)}`;
+      const root = await fetch(`${webUrl}/`);
+      expect(root.status).toBe(200);
+      expect(await root.text()).toContain('dashboard shell');
+      const asset = await fetch(`${webUrl}/assets/app.js`);
+      expect(asset.status).toBe(200);
+      expect(await asset.text()).toContain('dashboard bundle');
+      const route = await fetch(`${webUrl}/campaigns/123?tab=runs`);
+      expect(route.status).toBe(200);
+      expect(await route.text()).toContain('dashboard shell');
+      expect((await fetch(`${webUrl}/api/system`)).status).toBe(401);
+      expect((await fetch(`${webUrl}/api/system`, { headers })).status).toBe(200);
+      expect((await fetch(`${webUrl}/api/unknown`, { headers })).status).toBe(404);
+      expect(await (await fetch(`${webUrl}/..%2f..%2fpackage.json`)).text()).not.toContain('"name"');
+    } finally {
+      await webServer.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  test('explains how to build the dashboard when web/dist is missing', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'trafficbot-web-empty-'));
+    const webServer = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, shutdown, intervalMs: 60000, webDist: directory });
+    try {
+      const webUrl = `http://127.0.0.1:${await webServer.start(0)}`;
+      const response = await fetch(`${webUrl}/`);
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(text).toContain('web dashboard is not built');
+      expect(text).toContain('build:web');
+    } finally {
+      await webServer.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

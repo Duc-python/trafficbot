@@ -2,11 +2,11 @@
 
 Browser session automation with persistent, internally consistent browser profiles.
 
-See the [documentation index](docs/README.md) for current guides, repository layout and historical reports. Native development instructions are in the [desktop README](apps/desktop/README.md).
+See the [documentation index](docs/README.md) for current guides, repository layout and historical reports.
 
-## Desktop campaign management
+## Web dashboard
 
-Install dependencies with `npm ci` and `npm ci --prefix apps/desktop`, then use `npm run dev:desktop` (requires Rust and the Tauri platform prerequisites). Start Redis and execution workers separately. Campaigns support multiple targets, shared concurrency limits, finite runs, pause/resume and selected proxy pools. See [campaign execution](docs/campaign-execution.md) for behavior, limits and verification commands.
+Trafficbot is managed through a loopback-only web dashboard served by the controller at `http://127.0.0.1:4782`. Install dependencies with `npm ci`, build the backend with `npm run build`, install and build the dashboard with `npm --prefix web ci && npm run build:web`, then start Redis and run `npm run controller` (or `npm run dashboard` to rebuild the backend first). Open `http://127.0.0.1:4782` and paste the controller token from `%USERPROFILE%\.trafficbot\control-token` on Windows or `~/.trafficbot/control-token` on macOS/Linux. Start execution workers separately with `npm run worker`. Campaigns support multiple targets, shared concurrency limits, finite runs, pause/resume and selected proxy pools. See [web dashboard](docs/web-dashboard.md) for the full workflow and [campaign execution](docs/campaign-execution.md) for behavior, limits and verification commands.
 
 ## Quick Start (Docker)
 
@@ -361,4 +361,4 @@ CI saves the current report as the `runtime-dependency-audit` artifact. Its audi
 MIT
 ## Session visibility
 
-The desktop session inspector shows worker execution timelines, attempt history, failure summaries, and on-demand failure screenshots. Session and campaign links open searchable worker events in Logs. See [session visibility](docs/session-visibility.md) for retention and troubleshooting.
+The web dashboard session inspector shows worker execution timelines, attempt history, failure summaries, and on-demand failure screenshots. Session and campaign links open searchable worker events in Logs. See [session visibility](docs/session-visibility.md) for retention and troubleshooting.
