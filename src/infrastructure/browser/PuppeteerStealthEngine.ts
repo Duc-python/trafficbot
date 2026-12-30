@@ -1,5 +1,6 @@
 import puppeteer from 'puppeteer';
 import { Browser, Page, LaunchOptions } from 'puppeteer';
+import { platform } from 'os';
 
 import { BrowserEngine, BrowserOptions } from '../../domain/interfaces/BrowserEngine';
 import { sameOrigin } from '../../domain/entities/SessionContract';
@@ -8,6 +9,8 @@ import { BrowserProfile } from './profile/BrowserProfile';
 import { createRuntimeProfile, applyRuntimeProfile } from './profile/RuntimeProfile';
 import { ProxyLocationProvider } from './profile/ProxyLocationProvider';
 import { BrowserEngineConfig, defaultBrowserConfig } from './BrowserEngineConfig';
+import { WorkerRegistry } from '../worker/WorkerRegistry';
+import { BrowserExecutableResolver } from './BrowserExecutableResolver';
 
 import { ProfileStore } from './profile/ProfileStore';
 
@@ -75,9 +78,8 @@ export class PuppeteerStealthEngine implements BrowserEngine {
       defaultViewport: { width: 1280, height: 720 }, // Replaced by the validated profile before target navigation.
     };
 
-    const workerCapabilities = require('../worker/WorkerRegistry').WorkerRegistry.getCurrentCapabilities();
-    const { BrowserExecutableResolver } = require('./BrowserExecutableResolver');
-    const executablePath = BrowserExecutableResolver.resolveExecutable(options.deviceProfile, require('os').platform(), workerCapabilities);
+    const workerCapabilities = WorkerRegistry.getCurrentCapabilities();
+    const executablePath = BrowserExecutableResolver.resolveExecutable(options.deviceProfile, platform(), workerCapabilities);
     if (executablePath) {
       launchOptions.executablePath = executablePath;
     }

@@ -13,6 +13,8 @@ import { WorkerPlatform, WorkerCapabilities } from './domain/entities/WorkerCont
 import os from 'os';
 import { EnrollmentClient } from './infrastructure/worker/EnrollmentClient';
 import { WorkerCommandListener } from './infrastructure/worker/WorkerCommandListener';
+import { runLocalBatch } from './infrastructure/config/localBatch';
+import { proxyFilePool } from './application/proxies/ProxyFilePool';
 
 const args = process.argv.slice(2);
 if (args[0] === 'enroll') {
@@ -50,6 +52,8 @@ function shutdown(code = 0): Promise<void> {
   if (shutdownPromise) return shutdownPromise;
   stopping = true;
   process.exitCode = code;
+  // Abort any background proxy sweep so its sockets cannot hold the process open.
+  proxyFilePool.abortHealthCheck();
   if (monitor) clearInterval(monitor);
   health.close();
   shutdownPromise = (async () => {
@@ -263,28 +267,53 @@ async function bootstrap(): Promise<void> {
     }
   }
   started = true;
+  let localSessionFailures = 0;
   if (Config.BOT_ROLE !== 'worker') {
     const { ProfileStore } = await import('./infrastructure/browser/profile/ProfileStore');
     const { join } = await import('path');
-    for (let index = 0; index < Config.MAX_SESSIONS && !stopping; index++) {
-      const data = makeJob(Config, index);
-      if (data.profileKey) {
-        const profile = await ProfileStore.read(join(Config.SESSIONS_DATA_DIR, data.profileKey));
-        if (profile) {
-          if (!data.requirements) data.requirements = {};
-          data.requirements.platform = profile.operatingSystem as WorkerPlatform;
-          if (profile.operatingSystem === 'android' && profile.deviceSerial) {
-            data.requirements.deviceSerial = profile.deviceSerial;
-            data.requirements.browser = profile.browser;
-            data.requirements.mobile = profile.mobile;
+    if (distributed) {
+      for (let index = 0; index < Config.MAX_SESSIONS && !stopping; index++) {
+        const data = makeJob(Config, index);
+        if (data.profileKey) {
+          const profile = await ProfileStore.read(join(Config.SESSIONS_DATA_DIR, data.profileKey));
+          if (profile) {
+            if (!data.requirements) data.requirements = {};
+            data.requirements.platform = profile.operatingSystem as WorkerPlatform;
+            if (profile.operatingSystem === 'android' && profile.deviceSerial) {
+              data.requirements.deviceSerial = profile.deviceSerial;
+              data.requirements.browser = profile.browser;
+              data.requirements.mobile = profile.mobile;
+            }
           }
         }
+        await QueueService.addSession(data);
       }
-      if (distributed) await QueueService.addSession(data);
-      else await execute(`local-${index}`, data);
+    } else {
+      localSessionFailures = await runLocalBatch(Config.MAX_SESSIONS, async index => {
+        const data = makeJob(Config, index);
+        if (data.profileKey) {
+          const profile = await ProfileStore.read(join(Config.SESSIONS_DATA_DIR, data.profileKey));
+          if (profile) {
+            if (!data.requirements) data.requirements = {};
+            data.requirements.platform = profile.operatingSystem as WorkerPlatform;
+            if (profile.operatingSystem === 'android' && profile.deviceSerial) {
+              data.requirements.deviceSerial = profile.deviceSerial;
+              data.requirements.browser = profile.browser;
+              data.requirements.mobile = profile.mobile;
+            }
+          }
+        }
+        await execute(`local-${index}`, data);
+      }, {
+        shouldStop: () => stopping,
+        onFailure: (index, error) => logger.error('Local session failed; continuing with remaining sessions', {
+          id: `local-${index}`,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      });
     }
   }
-  if (!distributed || Config.BOT_ROLE === 'producer') await shutdown();
+  if (!distributed || Config.BOT_ROLE === 'producer') await shutdown(localSessionFailures > 0 ? 1 : 0);
 }
 if (require.main === module && !['enroll', 'rollback'].includes(args[0])) {
   void bootstrap().catch((e) => {

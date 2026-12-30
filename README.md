@@ -125,6 +125,29 @@ If you encounter "crash info version 7" or "browser launch failed" on macOS:
 
 The bot supports HTTP, HTTPS, and SOCKS5 browser proxies. Set `PROXY_URL` to a host, optionally prefixed with its scheme, and put the port separately in `PROXY_PORT` (1–65535). Do not embed credentials, a port, or a path in `PROXY_URL`. HTTP(S) authentication requires both `PROXY_USER` and `PROXY_PASS`; authenticated SOCKS5 is unsupported.
 
+### Proxy file pool
+
+Set `PROXY_LIST_FILE` to a plain-text file containing one proxy per line (up to 10 MiB, 8192 characters per line) to rotate across a whole list instead of a single proxy. When set, the file pool is used for every session that does not select an explicit campaign proxy pool: precedence is campaign proxy pool, then `PROXY_LIST_FILE`, then the stored proxy catalogue. The file is read lazily when the first session needs a proxy, so the path is resolved by the worker process.
+
+Accepted line formats (blank lines and lines starting with `#` are ignored):
+
+```text
+host:port
+host:port:user:pass
+user:pass@host:port
+http://host:port
+https://user:pass@host:port
+socks5://host:port
+socks5://user:pass@host:port
+[2001:db8::1]:8080
+```
+
+The scheme defaults to `http`; `http`, `https` and `socks5` are supported. Percent-encode special characters in credentials (`user:p%40ss@host:port`). Invalid and duplicate lines are skipped and reported only as counts in the worker log; file contents and credentials are never logged.
+
+With `PROXY_HEALTHCHECK=true` (the default), loading the file runs one TCP connectivity sweep with `PROXY_HEALTH_TIMEOUT_MS` (default `3000`, range 50–60000) per endpoint and `PROXY_HEALTH_CONCURRENCY` (default `50`, range 1–1024) parallel checks. The probe opens a TCP connection only, does not send credentials, and therefore checks reachability rather than proxy authentication. Unreachable entries are marked `unavailable` and skipped. During execution the allocator prefers the proxy with the fewest active leases, then the least recently used one, so sequential sessions rotate through the pool. A successful session marks its proxy `healthy`; two consecutive failures mark it `degraded` (still used), and five mark it `unavailable`. Unavailable entries remain excluded until the worker restarts or the pool is reloaded; health checks are not repeated periodically. Set `PROXY_HEALTHCHECK=false` to skip the sweep, for example when proxies require authentication or raw TCP probes are undesired. If no entry is available, allocation fails with `Configured proxy list has no available proxies`.
+
+See `docs/example-hentaix.env` for a complete example configuration using a local proxy file.
+
 ### 1. Optional Tor proxy (Docker)
 
 `docker-compose.yml` provides a single optional SOCKS5 proxy, not an automatically rotating proxy pool. Add these settings to `.env`:
@@ -171,6 +194,10 @@ To use Tor directly on your Mac without Docker:
 
 _Note: The bot supports SOCKS5 natively. Ensure you use the `socks5://` prefix._
 
+### Scope and responsible use
+
+Traffic simulation does not guarantee higher search rankings or indexing, and using a proxy pool does not change that. Use the bot only on sites you own or are authorised to test, and comply with the target's Terms of Service and applicable law. Keep the Chromium sandbox enabled; do not add `--no-sandbox`.
+
 ## Testing
 
 The project includes a comprehensive test suite using Jest.
@@ -208,6 +235,10 @@ _Browser integration tests require an installed browser and its system libraries
 | `SESSIONS_DATA_DIR`   | `./sessions`               | Directory to store persistent browser profiles.    |
 | `PROXY_URL`           | -                          | Proxy server address (e.g., `socks5://127.0.0.1`). |
 | `PROXY_PORT`          | -                          | Proxy server port (e.g., `9050`).                  |
+| `PROXY_LIST_FILE`     | -                          | Path to a proxy list file (`host:port`, `host:port:user:pass`, `user:pass@host:port`, or with `http`/`https`/`socks5` scheme). Takes precedence over the stored proxy catalogue. |
+| `PROXY_HEALTHCHECK`   | `true`                     | Run a TCP reachability sweep when the proxy file is loaded. |
+| `PROXY_HEALTH_TIMEOUT_MS` | `3000`                 | Per-proxy timeout for the sweep (50–60000 ms).     |
+| `PROXY_HEALTH_CONCURRENCY` | `50`                 | Parallel probes during the sweep (1–1024).         |
 | `BOT_ROLE`            | `both`                     | Execution role (`local`, `producer`, `worker`, `both`).     |
 | `REDIS_URL`           | `redis://127.0.0.1:6379`   | Redis connection URL for distributed queue.        |
 | `LOCAL_FALLBACK` | `false` | Allow only `both` to run locally if Redis is unavailable at startup; forced off by Compose. |

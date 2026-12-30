@@ -1,6 +1,10 @@
 import { proxyAllocator, ProxyAllocator } from './ProxyAllocator';
+import { ProxyFilePool } from './ProxyFilePool';
 import { QueueService } from '../../infrastructure/queue/QueueService';
 import { randomUUID } from 'crypto';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { proxyStore } from './ProxyStore';
 import { ProxyRecord } from '../../domain/control/ProxyContract';
 
@@ -105,5 +109,91 @@ describe('ProxyAllocator', () => {
       status: 'degraded',
       consecutiveFailures: 2
     }));
+  });
+
+  describe('file-backed proxy pool', () => {
+    let dir: string;
+    let file: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'trafficbot-allocator-'));
+      file = join(dir, 'proxy.txt');
+      mockSave.mockClear();
+    });
+    afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+    it('rotates sessions across file proxies without writing ProxyStore files', async () => {
+      await writeFile(file, [
+        'user1:pass1@127.0.0.1:8101',
+        'http://user2:pass2@127.0.0.1:8102',
+        'socks5://127.0.0.1:8103',
+      ].join('\n'));
+      const pool = new ProxyFilePool({ filePath: file, healthCheck: false });
+      const allocator = new ProxyAllocator(pool);
+      const first = await allocator.acquire('s1');
+      const second = await allocator.acquire('s2');
+      const third = await allocator.acquire('s3');
+      expect(new Set([first!.proxy.port, second!.proxy.port, third!.proxy.port]).size).toBe(3);
+      const expectedPassword = (port: number) => port === 8101 ? 'pass1' : port === 8102 ? 'pass2' : undefined;
+      for (const lease of [first!, second!, third!]) expect(lease.password).toBe(expectedPassword(lease.proxy.port));
+      await allocator.release(first!.lease.leaseId);
+      await allocator.release(second!.lease.leaseId);
+      await allocator.release(third!.lease.leaseId);
+      const fourth = await allocator.acquire('s4');
+      expect(fourth!.proxy.port).toBe(first!.proxy.port);
+      expect(mockSave).not.toHaveBeenCalled();
+      await allocator.release(fourth!.lease.leaseId);
+    });
+
+    it('waits for the initial health sweep and only assigns reachable proxies', async () => {
+      await writeFile(file, '127.0.0.1:8401\n127.0.0.1:8402\n');
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const pool = new ProxyFilePool({
+        filePath: file,
+        healthCheck: true,
+        check: async (host, port) => { await gate; return { reachable: port === 8401, latencyMs: 1 }; },
+      });
+      const allocator = new ProxyAllocator(pool);
+      let settled = false;
+      const pending = allocator.acquire('s1').then(result => { settled = true; return result; });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      release();
+      const result = await pending;
+      expect(result!.proxy.port).toBe(8401);
+      await allocator.release(result!.lease.leaseId);
+    });
+
+    it('updates file-pool health from session success and failure', async () => {
+      await writeFile(file, '127.0.0.1:8201\n');
+      const pool = new ProxyFilePool({ filePath: file, healthCheck: false });
+      const allocator = new ProxyAllocator(pool);
+      const first = await allocator.acquire('s1');
+      await allocator.reportSuccess(first!.lease.leaseId);
+      expect(pool.stats()).toMatchObject({ healthy: 1, available: 1 });
+      expect((await pool.records())[0].successRate).toBe(1);
+      await allocator.reportFailure((await allocator.acquire('s2'))!.lease.leaseId);
+      await allocator.reportFailure((await allocator.acquire('s3'))!.lease.leaseId);
+      expect(pool.stats()).toMatchObject({ degraded: 1, available: 1 });
+      for (let index = 0; index < 3; index++) {
+        await allocator.reportFailure((await allocator.acquire(`extra-${index}`))!.lease.leaseId);
+      }
+      expect(pool.stats()).toMatchObject({ unavailable: 1, available: 0 });
+      await expect(allocator.acquire('none')).rejects.toThrow('no available proxies');
+    });
+
+    it('never falls back to direct when a configured proxy file is empty or exhausted', async () => {
+      await writeFile(file, '# no proxies yet\ninvalid\n');
+      const emptyPool = new ProxyFilePool({ filePath: file, healthCheck: false });
+      await expect(new ProxyAllocator(emptyPool).acquire('s')).rejects.toThrow('no available proxies');
+
+      await writeFile(file, '127.0.0.1:8301\n');
+      const deadPool = new ProxyFilePool({
+        filePath: file, healthCheck: true, timeoutMs: 50, concurrency: 1,
+        check: async () => ({ reachable: false }),
+      });
+      await deadPool.healthCheck();
+      await expect(new ProxyAllocator(deadPool).acquire('s')).rejects.toThrow('no available proxies');
+    });
   });
 });
