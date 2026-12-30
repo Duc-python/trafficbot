@@ -2,11 +2,26 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { WorkerCapabilities } from '../../domain/entities/WorkerContract';
 
+function cleanEnvPath(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const unquoted = value.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+  return unquoted || undefined;
+}
+
 export function localExecutableCandidates(browser: 'chrome' | 'edge', hostOS: string): string[] {
   if (hostOS === 'windows' || hostOS === 'win32') {
-    const roots = [process.env.PROGRAMFILES || 'C:\\Program Files', process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'].filter(Boolean);
-    if (browser === 'edge') return roots.map(root => join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
-    return roots.map(root => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    const programFiles = cleanEnvPath(process.env.PROGRAMFILES) || 'C:\\Program Files';
+    const programFilesX86 = cleanEnvPath(process.env['PROGRAMFILES(X86)']) || 'C:\\Program Files (x86)';
+    const roots = [programFiles, programFilesX86].filter(Boolean);
+    const localAppData = cleanEnvPath(process.env.LOCALAPPDATA);
+    if (browser === 'edge') {
+      const edge = roots.map(root => join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+      if (localAppData) edge.push(join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+      return edge;
+    }
+    const chrome = roots.map(root => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    if (localAppData) chrome.push(join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    return chrome;
   }
   if (hostOS === 'darwin' || hostOS === 'macos') {
     return browser === 'edge'
@@ -42,8 +57,8 @@ export class BrowserExecutableResolver {
    * back to undefined lets Puppeteer use its own downloaded cache.
    */
   static resolveLocalExecutable(deviceId: string | undefined, hostOS: string): string | undefined {
-    const override = process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
-    if (override) return override;
+    const override = cleanEnvPath(process.env.PUPPETEER_EXECUTABLE_PATH);
+    if (override && existsSync(override)) return override;
     const requestedBrowser = (deviceId && deviceId.includes('-edge-')) ? 'edge' : 'chrome';
     return localExecutableCandidates(requestedBrowser, hostOS).find(candidate => existsSync(candidate));
   }
