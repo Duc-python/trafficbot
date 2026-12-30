@@ -18,7 +18,11 @@ async function start() {
     mainPath: join(__dirname, 'main.js'),
     webDist: join(rootDir, 'web', 'dist'),
   });
-  const server = new ControlServer(undefined, { shutdown: stop, automation: () => services.automation });
+  const server = new ControlServer(undefined, {
+    shutdown: stop,
+    automation: () => services.automation,
+    setAutoWorker: enabled => services.setAutoWorker(enabled),
+  });
   setLogCallback(info => {
     server.pushLog({
       ts: info.timestamp || new Date().toISOString(),

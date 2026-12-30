@@ -348,6 +348,29 @@ describe('LocalServices automation status', () => {
     }
   });
 
+  test('toggles the local worker at runtime without changing Redis settings', async () => {
+    const child = fakeChild(777);
+    child.kill = jest.fn((signal?: string) => { child.emit('exit', 0, signal ?? null); });
+    const spawnWorker = jest.fn(() => child);
+    const services = new LocalServices({
+      env: { AUTO_WORKER: 'false', AUTO_IMPORT_PROXIES: 'false', AUTO_OPEN_BROWSER: 'false' },
+      rootDir: tmpdir(),
+      exists: () => true,
+      spawnWorker: spawnWorker as any,
+      log: { info: jest.fn(), warn: jest.fn() },
+      store: { list: async () => [], add: async () => undefined },
+    });
+    await services.start(4782);
+    expect(spawnWorker).not.toHaveBeenCalled();
+    expect(services.automation).toMatchObject({ autoWorker: false, localWorker: { enabled: false, running: false } });
+    await expect(services.setAutoWorker(true)).resolves.toBe(true);
+    expect(spawnWorker).toHaveBeenCalledTimes(1);
+    expect(services.automation).toMatchObject({ autoWorker: true, localWorker: { enabled: true, running: true, pid: 777 } });
+    await expect(services.setAutoWorker(false)).resolves.toBe(false);
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(services.automation).toMatchObject({ autoWorker: false, localWorker: { enabled: false, running: false, pid: null } });
+    await services.stop();
+  });
   test('skips Redis spawn when disabled, non-local or credentials are present', async () => {
     const log = { info: jest.fn(), warn: jest.fn() };
     const spawnRedis = jest.fn();

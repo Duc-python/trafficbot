@@ -46,7 +46,7 @@ const MAX_OUTPUT_LINE = 2000;
  */
 export class WorkerSupervisor {
   private readonly options: WorkerSupervisorOptions;
-  private readonly enabled: boolean;
+  private enabled: boolean;
   private readonly spawnFn: typeof nodeSpawn;
   private readonly exists: (path: string) => boolean;
   private readonly log: WorkerSupervisorLogger;
@@ -150,8 +150,8 @@ export class WorkerSupervisor {
     if (this.child !== child) return;
     this.child = null;
     this.lastExitCode = code;
-    if (this.stopping) {
-      const resolvers = this.stopResolvers.splice(0);
+    const resolvers = this.stopResolvers.splice(0);
+    if (this.stopping || !this.enabled) {
       for (const resolve of resolvers) resolve();
       return;
     }
@@ -160,25 +160,38 @@ export class WorkerSupervisor {
   }
 
   private scheduleRestart(): void {
-    if (this.stopping || !this.started) return;
+    if (this.stopping || !this.enabled || !this.started) return;
     this.restarts += 1;
     const delayMs = this.backoffMs[Math.min(this.restarts - 1, this.backoffMs.length - 1)];
     this.log.warn('Restarting local worker', { delayMs, restarts: this.restarts });
     this.restartTimer = setTimeout(() => {
       this.restartTimer = undefined;
-      if (!this.stopping && this.started) this.spawnChild();
+      if (!this.stopping && this.enabled && this.started) this.spawnChild();
     }, delayMs);
   }
 
-  async stop(): Promise<void> {
-    this.stopping = true;
+  /** Enable supervision at runtime (used by POST /api/automation/auto-worker). */
+  enable(): void {
+    if (this.stopping) return;
+    this.enabled = true;
+    if (this.child || this.restartTimer) return;
+    if (!this.started) { this.start(); return; }
+    if (!this.exists(this.options.mainPath)) {
+      this.log.warn('Local worker entry point not found; run npm run build before enabling auto-worker', { mainPath: this.options.mainPath });
+      return;
+    }
+    this.spawnChild();
+  }
+
+  private clearRestartTimer(): void {
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = undefined;
     }
-    const child = this.child;
-    if (!child) return;
-    await new Promise<void>(resolve => {
+  }
+
+  private stopChild(child: ChildProcess): Promise<void> {
+    return new Promise<void>(resolve => {
       let done = false;
       let timer: NodeJS.Timeout | undefined;
       const finish = () => {
@@ -188,11 +201,27 @@ export class WorkerSupervisor {
         resolve();
       };
       this.stopResolvers.push(finish);
+      try { child.kill('SIGTERM'); } catch { finish(); return; }
+      if (done) return;
       timer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch { /* already gone */ }
         finish();
       }, this.stopTimeoutMs);
-      try { child.kill('SIGTERM'); } catch { finish(); }
     });
+  }
+
+  /** Stop the managed worker without marking the supervisor as permanently stopped. */
+  async pause(): Promise<void> {
+    this.enabled = false;
+    this.clearRestartTimer();
+    const child = this.child;
+    if (child) await this.stopChild(child);
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this.clearRestartTimer();
+    const child = this.child;
+    if (child) await this.stopChild(child);
   }
 }

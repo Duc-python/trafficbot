@@ -29,6 +29,7 @@ export interface LocalServicesOptions {
   ping?: (redisUrl: string, timeoutMs?: number) => Promise<boolean>;
   spawnRedis?: typeof nodeSpawn;
   spawnOpen?: typeof nodeSpawn;
+  spawnWorker?: typeof nodeSpawn;
   exists?: (path: string) => boolean;
   log?: WorkerSupervisorLogger;
   redisReadyTimeoutMs?: number;
@@ -218,6 +219,7 @@ export class LocalServices {
       enabled: this.config.autoWorker,
       env: this.env,
       exists: this.exists,
+      spawnFn: options.spawnWorker,
       log: this.log,
     });
   }
@@ -235,11 +237,19 @@ export class LocalServices {
     return {
       autoRedis: this.config.autoRedis,
       redisManaged: this.redisManaged,
-      autoWorker: this.config.autoWorker,
+      autoWorker: localWorker.enabled,
       localWorker,
       proxyImport: { enabled: this.config.autoImportProxies, ...this.proxyState },
       browserOpen: this.config.autoOpenBrowser,
     };
+  }
+
+  /** Toggle the supervised local worker at runtime without changing env defaults. */
+  async setAutoWorker(enabled: boolean): Promise<boolean> {
+    if (this.stopped) throw new Error('Controller is stopping');
+    if (enabled) this.supervisor.enable();
+    else await this.supervisor.pause();
+    return this.supervisor.status().enabled;
   }
 
   /**

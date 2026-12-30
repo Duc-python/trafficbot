@@ -40,7 +40,7 @@ export class ControlServer {
   private reconciler: UpdateReconciler;
   private fleetPlanner: import('../fleet/FleetUpdatePlanner').FleetUpdatePlanner | null = null;
 
-  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string; automation?: () => SystemAutomationStatus } = {}) {
+  constructor(private source: ControlSource = new RuntimeControlSource(), private options: { token?: string; shutdown?: () => Promise<void>; intervalMs?: number; webDist?: string; automation?: () => SystemAutomationStatus; setAutoWorker?: (enabled: boolean) => Promise<boolean> | boolean } = {}) {
     this.runner = new ScheduleRunner(source, scheduleStore);
     this.campaigns = new CampaignRunner(source);
     this.reconciler = new UpdateReconciler(this.broadcast.bind(this));
@@ -75,6 +75,21 @@ export class ControlServer {
     // ── Core snapshot routes ─────────────────────────────────────────
     app.get('/api/system', async (_req, res) => { if (!this.current) await this.refresh(); res.json(this.current!.system); });
     app.get('/api/snapshot', async (_req, res) => { if (!this.current) await this.refresh(); res.json(this.current); });
+    app.post('/api/automation/auto-worker', async (req, res) => {
+      if (!this.options.setAutoWorker) { res.status(404).json({ error: 'Runtime auto-worker control is not available', detail: 'Restart the controller with AUTO_WORKER=true or use this endpoint from a controller-managed runtime' }); return; }
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body) || typeof (body as { enabled?: unknown }).enabled !== 'boolean') {
+        res.status(400).json({ error: 'Invalid request: enabled boolean required', detail: 'Body must be {"enabled": true|false}' });
+        return;
+      }
+      try {
+        const enabled = await this.options.setAutoWorker((body as { enabled: boolean }).enabled);
+        void this.refresh();
+        res.json({ enabled });
+      } catch {
+        res.status(503).json({ error: 'Could not update local worker automation', detail: 'Check the controller logs for local worker errors' });
+      }
+    });
     for (const kind of ['workers', 'sessions', 'queues'] as const) {
       app.get(`/api/${kind}`, async (_req, res) => { if (!this.current) await this.refresh(); res.json(this.current![kind]); });
       app.get(`/api/${kind}/:id`, async (req, res) => {
@@ -539,15 +554,21 @@ export class ControlServer {
     app.post('/api/proxies/import-local', async (req, res) => {
       try {
         const body = req.body ?? {};
-        if (typeof body !== 'object' || Array.isArray(body)) { res.status(400).json({ error: 'Invalid request' }); return; }
+        if (typeof body !== 'object' || Array.isArray(body)) { res.status(400).json({ error: 'Invalid request', detail: 'Body must be a JSON object' }); return; }
         const fileInput = (body as { file?: unknown }).file;
-        if (fileInput !== undefined && typeof fileInput !== 'string') { res.status(400).json({ error: 'Invalid proxy file path' }); return; }
+        if (fileInput !== undefined && typeof fileInput !== 'string') { res.status(400).json({ error: 'Invalid proxy file path', detail: 'file must be a local path string' }); return; }
         let file: string;
         if (typeof fileInput === 'string' && fileInput.trim() !== '') {
           file = await validateProxyImportFile(fileInput);
         } else {
           const discovered = discoverProxyImportFile({ env: process.env });
-          if (!discovered) { res.status(404).json({ error: 'Proxy file not found' }); return; }
+          if (!discovered) {
+            res.status(404).json({
+              error: 'Proxy file not found',
+              detail: 'Set PROXY_IMPORT_FILE or place proxy.txt on the Desktop, or pass {"file":"<local path>"}',
+            });
+            return;
+          }
           file = discovered;
         }
         const { proxyStore } = await import('../proxies/ProxyStore');
@@ -555,9 +576,9 @@ export class ControlServer {
         res.json(result);
       } catch (e) {
         if (e instanceof ProxyImportError) {
-          res.status(400).json({ error: e.message });
+          res.status(400).json({ error: e.message, detail: e.message });
         } else {
-          res.status(500).json({ error: 'Proxy import failed' });
+          res.status(500).json({ error: 'Proxy import failed', detail: 'Check the controller logs for proxy import errors' });
         }
       }
     });

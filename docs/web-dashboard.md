@@ -59,7 +59,9 @@ All automatic services can be toggled with environment variables; defaults apply
 }
 ```
 
-`POST /api/proxies/import-local` uses the normal Bearer/cookie auth. Body `{ "file": "<local path>" }` imports that local file; an empty body or omitted `file` discovers `PROXY_IMPORT_FILE` / Desktop `proxy.txt`. Only regular local files are accepted (URLs, UNC paths, directories and files larger than the `MAX_PROXY_LIST_BYTES` 10 MB limit are rejected with 400/404). Response: `{ "imported": number, "skipped": number, "total": number, "source": string }` where `total` counts candidate lines and `skipped = total - imported` (invalid lines, duplicates and proxies already stored). Passwords are never included in responses or logs.
+`POST /api/proxies/import-local` uses the normal Bearer/cookie auth. Body `{ "file": "<local path>" }` imports that local file; an empty body or omitted `file` discovers `PROXY_IMPORT_FILE` / Desktop `proxy.txt`. Only regular local files are accepted (URLs, UNC paths, directories and files larger than the `MAX_PROXY_LIST_BYTES` 10 MB limit are rejected with 400/404). Error responses are JSON with both `error` and `detail` strings; a missing default file returns 404 so the dashboard can fall back to manual paste. Response: `{ "imported": number, "skipped": number, "total": number, "source": string }` where `total` counts candidate lines and `skipped = total - imported` (invalid lines, duplicates and proxies already stored). Passwords are never included in responses or logs.
+
+`POST /api/automation/auto-worker` is an optional authenticated runtime switch used by the dashboard when `AUTO_WORKER` was off: body `{ "enabled": true|false }` starts or pauses the supervised local worker immediately and returns `{ "enabled": boolean }`; invalid bodies return 400 with `detail`, unavailable runtime returns 404, and errors return 503. Existing worker updates are broadcast through the normal snapshot and `worker.updated`/`worker.offline` WebSocket events.
 
 ### Manual start and login behavior
 

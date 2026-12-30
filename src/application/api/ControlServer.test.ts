@@ -67,6 +67,34 @@ test('installation token is persistent, private, and compared safely', async () 
       await scoped.stop();
     }
   });
+  test('supports optional runtime auto-worker toggle and returns JSON error details', async () => {
+    const setAutoWorker = jest.fn(async (enabled: boolean) => enabled);
+    const automation = {
+      autoRedis: true, redisManaged: false, autoWorker: false,
+      localWorker: { enabled: false, running: false, pid: null, restarts: 0, capacity: 2, lastExitCode: null },
+      proxyImport: { enabled: true, file: null, imported: 0, skipped: 0, total: 0, at: null },
+      browserOpen: false,
+    };
+    const scoped = new ControlServer({ snapshot: async () => structuredClone(state), submit }, { token, automation: () => automation, setAutoWorker, intervalMs: 60000 });
+    const scopedUrl = `http://127.0.0.1:${await scoped.start(0)}`;
+    try {
+      expect((await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) })).status).toBe(401);
+      const invalid = await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: 'yes' }) });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
+      const enabled = await fetch(`${scopedUrl}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+      expect(enabled.status).toBe(200);
+      expect(await enabled.json()).toEqual({ enabled: true });
+      expect(setAutoWorker).toHaveBeenCalledWith(true);
+      const missing = await fetch(`${url}/api/automation/auto-worker`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
+      const badImport = await fetch(`${url}/api/proxies/import-local`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ file: 42 }) });
+      expect(await badImport.json()).toMatchObject({ error: expect.any(String), detail: expect.any(String) });
+    } finally {
+      await scoped.stop();
+    }
+  });
   test('imports local proxy files idempotently and rejects invalid paths', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'trafficbot-proxy-api-'));
     const file = join(dir, 'proxy.txt');
