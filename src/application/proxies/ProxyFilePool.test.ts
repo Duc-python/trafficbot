@@ -117,6 +117,26 @@ describe('ProxyFilePool', () => {
     expect(record.consecutiveFailures).toBe(2);
   });
 
+  it('aborts an in-flight sweep on shutdown without marking records unavailable', async () => {
+    await writeFile(file, '127.0.0.1:8080\n127.0.0.1:8081\n');
+    let started = 0;
+    const pool = new ProxyFilePool({
+      filePath: file,
+      healthCheck: false,
+      check: (_host, _port, _timeout, signal) => new Promise(resolve => {
+        started++;
+        signal?.addEventListener('abort', () => resolve({ reachable: true }), { once: true });
+      }),
+    });
+    const [records] = await Promise.all([pool.records(), Promise.resolve()]);
+    const sweep = pool.healthCheck();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(started).toBeGreaterThan(0);
+    pool.abortHealthCheck();
+    await expect(sweep).resolves.toMatchObject({ aborted: true });
+    expect(records.map(record => record.status)).toEqual(['unknown', 'unknown']);
+  });
+
   it('degrades and recovers in-memory health from session outcomes', async () => {
     await writeFile(file, '127.0.0.1:8080\n');
     const pool = new ProxyFilePool({ filePath: file, healthCheck: false });

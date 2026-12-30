@@ -11,6 +11,7 @@ export interface ProxyHealthSummary {
   reachable: number;
   unreachable: number;
   durationMs: number;
+  aborted?: boolean;
 }
 
 export interface ProxyFilePoolOptions {
@@ -43,6 +44,7 @@ function stableProxyId(proxy: ParsedProxy): string {
 export class ProxyFilePool {
   private loaded?: LoadedFilePool;
   private loading?: Promise<LoadedFilePool>;
+  private sweepController?: AbortController;
 
   constructor(private options: ProxyFilePoolOptions = {}) {}
 
@@ -55,7 +57,18 @@ export class ProxyFilePool {
     return !!this.filePath;
   }
 
+  healthCheckEnabled(): boolean {
+    return this.options.healthCheck ?? Config.PROXY_HEALTHCHECK;
+  }
+
+  /** Cancels an in-flight sweep without marking records unavailable. */
+  abortHealthCheck(): void {
+    this.sweepController?.abort();
+    this.sweepController = undefined;
+  }
+
   reset(): void {
+    this.abortHealthCheck();
     this.loaded = undefined;
     this.loading = undefined;
   }
@@ -93,9 +106,14 @@ export class ProxyFilePool {
 
   private startSweep(state: LoadedFilePool): Promise<ProxyHealthSummary> {
     if (state.sweep) return state.sweep;
-    const sweep = this.runHealthCheck(state)
+    const controller = new AbortController();
+    this.sweepController = controller;
+    const sweep = this.runHealthCheck(state, controller.signal)
       .then(summary => { state.lastSummary = summary; return summary; })
-      .finally(() => { if (state.sweep === sweep) state.sweep = undefined; });
+      .finally(() => {
+        if (state.sweep === sweep) state.sweep = undefined;
+        if (this.sweepController === controller) this.sweepController = undefined;
+      });
     state.sweep = sweep;
     return sweep;
   }
@@ -106,7 +124,7 @@ export class ProxyFilePool {
     return this.startSweep(state);
   }
 
-  private async runHealthCheck(state: LoadedFilePool): Promise<ProxyHealthSummary> {
+  private async runHealthCheck(state: LoadedFilePool, signal: AbortSignal): Promise<ProxyHealthSummary> {
     const startedAt = Date.now();
     // Snapshot per-proxy revisions so a live session update made during the
     // sweep is never overwritten by a stale probe result.
@@ -116,7 +134,17 @@ export class ProxyFilePool {
       timeoutMs: this.options.timeoutMs ?? Config.PROXY_HEALTH_TIMEOUT_MS,
       concurrency: this.options.concurrency ?? Config.PROXY_HEALTH_CONCURRENCY,
       check: this.options.check,
+      signal,
     });
+    if (signal.aborted) {
+      return {
+        total: targets.length,
+        reachable: 0,
+        unreachable: 0,
+        durationMs: Date.now() - startedAt,
+        aborted: true,
+      };
+    }
     let reachable = 0;
     for (const result of results) {
       if (result.reachable) reachable++;
@@ -222,7 +250,7 @@ export class ProxyFilePool {
       invalidLines: parsed.invalidLines,
       duplicateLines: parsed.duplicateLines,
     });
-    const healthCheckEnabled = this.options.healthCheck ?? Config.PROXY_HEALTHCHECK;
+    const healthCheckEnabled = this.healthCheckEnabled();
     if (healthCheckEnabled && records.length > 0) {
       void this.startSweep(state).catch(error => logger.warn('Proxy list health check failed', { error: error instanceof Error ? error.message : 'unknown' }));
     }

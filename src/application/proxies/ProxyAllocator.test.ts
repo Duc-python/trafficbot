@@ -144,6 +144,26 @@ describe('ProxyAllocator', () => {
       await allocator.release(fourth!.lease.leaseId);
     });
 
+    it('waits for the initial health sweep and only assigns reachable proxies', async () => {
+      await writeFile(file, '127.0.0.1:8401\n127.0.0.1:8402\n');
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const pool = new ProxyFilePool({
+        filePath: file,
+        healthCheck: true,
+        check: async (host, port) => { await gate; return { reachable: port === 8401, latencyMs: 1 }; },
+      });
+      const allocator = new ProxyAllocator(pool);
+      let settled = false;
+      const pending = allocator.acquire('s1').then(result => { settled = true; return result; });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      release();
+      const result = await pending;
+      expect(result!.proxy.port).toBe(8401);
+      await allocator.release(result!.lease.leaseId);
+    });
+
     it('updates file-pool health from session success and failure', async () => {
       await writeFile(file, '127.0.0.1:8201\n');
       const pool = new ProxyFilePool({ filePath: file, healthCheck: false });

@@ -48,13 +48,17 @@ export class ProxyAllocator {
       });
     } else if (this.filePool.isConfigured()) {
       source = 'file';
+      // When health checks are enabled, wait for the initial sweep before
+      // allocating so sessions never receive still-unknown/unreachable proxies.
       proxies = await this.filePool.records();
+      if (this.filePool.healthCheckEnabled()) await this.filePool.waitForHealthCheck();
     } else {
       source = 'store';
       proxies = await proxyStore.list();
     }
 
-    const available = proxies.filter(p => p.enabled && p.status !== 'unavailable');
+    const fileHealthRequired = source === 'file' && this.filePool.healthCheckEnabled();
+    const available = proxies.filter(p => p.enabled && p.status !== 'unavailable' && (!fileHealthRequired || p.status !== 'unknown'));
     if (available.length === 0) {
       if (source === 'pool') throw new Error('Campaign proxy pool unavailable');
       if (source === 'file') throw new Error('Configured proxy list has no available proxies');

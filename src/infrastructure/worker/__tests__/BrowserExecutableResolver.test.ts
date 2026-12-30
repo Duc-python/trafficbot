@@ -49,8 +49,36 @@ describe('BrowserExecutableResolver', () => {
     expect(path).toBeUndefined();
   });
 
-  it('returns undefined if workerCaps is null', () => {
-    const path = BrowserExecutableResolver.resolveExecutable('windows-chrome-1440', 'windows', null);
-    expect(path).toBeUndefined();
+  describe('local mode (no worker capabilities)', () => {
+    const original = process.env.PUPPETEER_EXECUTABLE_PATH;
+    afterEach(() => {
+      if (original === undefined) delete process.env.PUPPETEER_EXECUTABLE_PATH;
+      else process.env.PUPPETEER_EXECUTABLE_PATH = original;
+      jest.restoreAllMocks();
+    });
+
+    it('prefers PUPPETEER_EXECUTABLE_PATH when set', () => {
+      process.env.PUPPETEER_EXECUTABLE_PATH = 'C:\\custom\\chrome.exe';
+      expect(BrowserExecutableResolver.resolveExecutable('windows-chrome-1440', 'windows', null)).toBe('C:\\custom\\chrome.exe');
+    });
+
+    it('finds installed system Chrome and Edge on Windows', () => {
+      delete process.env.PUPPETEER_EXECUTABLE_PATH;
+      const fs = require('fs') as typeof import('fs');
+      const spy = jest.spyOn(fs, 'existsSync').mockImplementation((candidate: any) => String(candidate).endsWith('chrome.exe') && String(candidate).includes('Program Files'));
+      const chrome = BrowserExecutableResolver.resolveExecutable('windows-chrome-1440', 'windows', null);
+      expect(chrome).toMatch(/Program Files.*Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/);
+      const edgeSpy = spy.mockImplementation((candidate: any) => String(candidate).endsWith('msedge.exe'));
+      const edge = BrowserExecutableResolver.resolveExecutable('windows-edge-1440', 'windows', null);
+      expect(edge).toMatch(/Program Files.*Microsoft[\\/]Edge[\\/]Application[\\/]msedge\.exe$/);
+      edgeSpy.mockRestore();
+    });
+
+    it('returns undefined when no system browser exists so Puppeteer cache can be used', () => {
+      delete process.env.PUPPETEER_EXECUTABLE_PATH;
+      const fs = require('fs') as typeof import('fs');
+      jest.spyOn(fs, 'existsSync').mockReturnValue(false);
+      expect(BrowserExecutableResolver.resolveExecutable('windows-chrome-1440', 'windows', null)).toBeUndefined();
+    });
   });
 });
