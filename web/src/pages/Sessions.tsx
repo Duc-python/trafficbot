@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import type { ControlSnapshot, SessionView, SessionDiagnostics } from '../types/control'
+import { deriveAutomation } from '../types/automation'
 import { Badge } from '../components/Badge'
 import { PlatformIcon, platformLabel } from '../components/PlatformIcon'
 import { StatusDot } from '../components/StatusDot'
@@ -193,10 +194,33 @@ export function Sessions({
 
   const live = filtered.filter((s) => s.status === 'active').length
   const total = filtered.length
+  const auto = deriveAutomation(data)
+  const openQuickStart = () => {
+    useUI.getState().navigate('Dashboard')
+    setTimeout(() => {
+      const input = document.getElementById('quick-start-url') as HTMLInputElement | null
+      input?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      input?.focus()
+    }, 50)
+  }
 
   return (
     <div className="page-with-detail">
       <div className="page-main">
+        {data && (!auto.workerOnline || data.system.redis !== 'ready') && (
+          <div className="alert alert-warn" role="status" style={{ margin: '16px 16px 0' }}>
+            <strong>{!auto.workerOnline ? 'No worker online' : 'Redis is not ready'}</strong>
+            <p>
+              {!auto.workerOnline
+                ? (auto.autoWorker || auto.localWorker.enabled
+                  ? 'The controller is starting the local worker automatically. New sessions stay queued until it registers.'
+                  : 'Sessions cannot run until a worker connects. Enable auto-worker on the Dashboard or add a worker on the Workers page.')
+                : (auto.redisStarting
+                  ? 'The controller is starting Redis automatically. Sessions unlock as soon as it is ready.'
+                  : 'Redis is unavailable, so sessions cannot be queued or tracked.')}
+            </p>
+          </div>
+        )}
         <div className="table-toolbar">
           <select aria-label="Campaign filter" value={campaign} onChange={e => setCampaign(e.target.value)}><option value="all">All campaigns</option>{[...new Set(all.map(s => s.campaignId).filter(Boolean))].map(c => <option key={c} value={c!}>{c}</option>)}</select>
           <select aria-label="Browser filter" value={browser} onChange={e => setBrowser(e.target.value)}><option value="all">All browsers</option>{[...new Set(all.map(s => s.browser).filter(Boolean))].map(b => <option key={b} value={b!}>{b}</option>)}</select>
@@ -236,7 +260,12 @@ export function Sessions({
             <div className="empty-hint">
               {all.length
                 ? 'No sessions match the current filters.'
-                : 'No sessions yet. Sessions submitted to the backend will appear here.'}
+                : 'No sessions yet. Use Quick Start on the Dashboard to launch your first campaign in one click.'}
+              {!all.length && (
+                <div style={{ marginTop: 10 }}>
+                  <button type="button" className="btn-primary btn-sm" onClick={openQuickStart}>Open Quick Start</button>
+                </div>
+              )}
             </div>
           )}
         </section>

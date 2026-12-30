@@ -1,40 +1,78 @@
 import { useEffect, useState } from 'react'
-import { Globe, RefreshCw, Plus, Upload, Trash2, Play, Pause } from 'lucide-react'
+import { Globe, RefreshCw, Plus, Upload, Trash2, Play, Pause, Download, Loader2 } from 'lucide-react'
 import { EmptyState } from '../components/EmptyState'
 import { toast } from '../components/Toast'
 import type { PublicProxyDto, ProxyCreateDto } from '../types/control'
+import type { AutomationView } from '../types/automation'
+import { fileName } from '../types/automation'
 import { Badge } from '../components/Badge'
 import { StatusDot } from '../components/StatusDot'
 import type { Connection } from '../services/control'
-import { proxyApi } from '../services/api'
+import { errorMessage, isEndpointMissing, proxyApi, type ProxyImportResult } from '../services/api'
 import { parseProxyLines } from '../services/proxyParser'
 
-export function Proxies({ connection }: { connection: Connection | null }) {
+export function Proxies({ connection, automation }: { connection: Connection | null; automation?: AutomationView }) {
   const [proxies, setProxies] = useState<PublicProxyDto[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   const [showAddModal, setShowAddModal] = useState(false)
   const [showBulkModal, setShowBulkModal] = useState(false)
+  const [bulkNote, setBulkNote] = useState('')
   const [editing, setEditing] = useState<PublicProxyDto | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [lastImport, setLastImport] = useState<ProxyImportResult | null>(null)
+  const [importInfo, setImportInfo] = useState('')
 
   const load = () => {
     if (!connection) return
     setLoading(true)
     proxyApi.list(connection)
-      .then(data => { setProxies(data); setLoading(false) })
-      .catch(e => { setError(String(e)); setLoading(false) })
+      .then(data => { setProxies(Array.isArray(data) ? data : []); setLoading(false); setError('') })
+      .catch(e => { setError(errorMessage(e)); setLoading(false) })
   }
 
   useEffect(load, [connection])
+
+  const notifyProxiesChanged = () => window.dispatchEvent(new Event('trafficbot:proxies-updated'))
+
+  const handleImportLocal = async () => {
+    if (!connection || importing) return
+    setImporting(true); setError(''); setImportInfo('')
+    try {
+      const result = await proxyApi.importLocal(connection)
+      setLastImport(result)
+      setImportInfo(`Imported ${result.imported} prox${result.imported === 1 ? 'y' : 'ies'}${result.skipped ? `, skipped ${result.skipped}` : ''} from ${fileName(result.source) || 'proxy.txt'}.`)
+      toast.success(`Imported ${result.imported} proxies${result.skipped ? ` (${result.skipped} skipped)` : ''}`)
+      notifyProxiesChanged()
+      load()
+    } catch (e) {
+      const message = errorMessage(e)
+      if (isEndpointMissing(e)) {
+        const hasServerDetail = e instanceof Error && 'serverMessage' in e && !!(e as { serverMessage?: string }).serverMessage
+        setBulkNote(hasServerDetail
+          ? `Automatic proxy.txt import could not run: ${message}. Paste your proxy list below to import manually.`
+          : 'This controller does not support automatic proxy.txt import yet. Paste your proxy list below and import manually.')
+        setShowBulkModal(true)
+      } else {
+        const detail = `proxy.txt import failed: ${message}`
+        setError(detail)
+        toast.error(detail)
+      }
+    } finally {
+      setImporting(false)
+    }
+  }
+
   const handleToggleEnable = async (p: PublicProxyDto) => {
     if (!connection) return
     try {
       await proxyApi.update(connection, p.id, { enabled: !p.enabled })
       toast.success(p.enabled ? 'Proxy disabled' : 'Proxy enabled')
+      notifyProxiesChanged()
       load()
     } catch (e) {
-      toast.error(String(e))
+      toast.error(errorMessage(e))
     }
   }
 
@@ -44,23 +82,38 @@ export function Proxies({ connection }: { connection: Connection | null }) {
     try {
       await proxyApi.delete(connection, p.id)
       toast.success('Proxy deleted')
+      notifyProxiesChanged()
       load()
     } catch (e) {
-      toast.error(String(e))
+      toast.error(errorMessage(e))
     }
   }
+
+  const autoImport = automation?.proxyImport
+  const importSummary = lastImport
+    ? { imported: lastImport.imported, skipped: lastImport.skipped, total: lastImport.total, source: lastImport.source, at: null as string | null }
+    : autoImport?.at
+      ? { imported: autoImport.imported ?? 0, skipped: autoImport.skipped ?? 0, total: autoImport.total ?? 0, source: autoImport.file ?? '', at: autoImport.at }
+      : null
 
   return (
     <>
       <div className="page-toolbar">
-        <div className="flex-gap">
+        <div className="flex-gap flex-wrap">
           <span className="muted-label">{proxies.length} proxy source{proxies.length !== 1 ? 's' : ''} configured</span>
           <button className="icon-btn" onClick={load} disabled={loading} aria-label="Refresh proxies">
             <RefreshCw size={14} />
           </button>
+          {autoImport?.enabled && autoImport.file && (
+            <span className="muted-label">· Auto-import: <code>{fileName(autoImport.file)}</code></span>
+          )}
         </div>
-        <div className="flex-gap">
-          <button className="btn btn-secondary" onClick={() => setShowBulkModal(true)}>
+        <div className="flex-gap flex-wrap">
+          <button className="btn btn-secondary" onClick={() => void handleImportLocal()} disabled={!connection || importing}>
+            {importing ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+            {importing ? 'Importing…' : 'Import from proxy.txt'}
+          </button>
+          <button className="btn btn-secondary" onClick={() => { setBulkNote(''); setShowBulkModal(true) }}>
             <Upload size={14} /> Import Proxies
           </button>
           <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
@@ -70,15 +123,27 @@ export function Proxies({ connection }: { connection: Connection | null }) {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+      {importInfo && <div className="alert alert-ok" role="status">{importInfo}</div>}
+      {importSummary && (
+        <div className="alert alert-ok" role="status">
+          Last proxy.txt import: {importSummary.imported} imported, {importSummary.skipped} skipped, {importSummary.total} total
+          {importSummary.source ? <> from <code title={importSummary.source}>{fileName(importSummary.source)}</code></> : null}
+          {importSummary.at ? ` · ${new Date(importSummary.at).toLocaleString()}` : ''}
+        </div>
+      )}
 
       {!loading && !proxies.length && (
         <EmptyState
           icon={<Globe size={32} />}
           title="No proxies configured"
-          description="Add an egress endpoint if your authorized testing environment requires traffic to leave through specific networks or regions."
+          description="Import your Desktop proxy.txt in one click, or add an egress endpoint manually. Without proxies, sessions connect directly."
           action={
             <>
-              <button className="btn-secondary" onClick={() => setShowBulkModal(true)}>Import List</button>
+              <button className="btn-secondary" onClick={() => void handleImportLocal()} disabled={!connection || importing}>
+                {importing ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+                {importing ? 'Importing…' : 'Import from proxy.txt'}
+              </button>
+              <button className="btn-primary" onClick={() => { setBulkNote(''); setShowBulkModal(true) }}>Import List</button>
               <button className="btn-primary" onClick={() => setShowAddModal(true)}>Add Proxy</button>
             </>
           }
@@ -146,9 +211,9 @@ export function Proxies({ connection }: { connection: Connection | null }) {
         </div>
       )}
 
-      {showAddModal && <AddProxyModal connection={connection} onClose={() => { setShowAddModal(false); load() }} />}
-      {editing && <AddProxyModal initial={editing} connection={connection} onClose={() => { setEditing(null); load() }} />}
-      {showBulkModal && <BulkImportModal connection={connection} onClose={() => { setShowBulkModal(false); load() }} />}
+      {showAddModal && <AddProxyModal connection={connection} onClose={() => { setShowAddModal(false); notifyProxiesChanged(); load() }} />}
+      {editing && <AddProxyModal initial={editing} connection={connection} onClose={() => { setEditing(null); notifyProxiesChanged(); load() }} />}
+      {showBulkModal && <BulkImportModal connection={connection} note={bulkNote} onClose={() => { setShowBulkModal(false); setBulkNote(''); load() }} />}
     </>
   )
 }
@@ -257,7 +322,7 @@ export function AddProxyModal({ connection, onClose, initial }: { connection: Co
   )
 }
 
-export function BulkImportModal({ connection, onClose }: { connection: Connection | null, onClose: () => void }) {
+export function BulkImportModal({ connection, onClose, note }: { connection: Connection | null, onClose: () => void, note?: string }) {
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -268,14 +333,15 @@ export function BulkImportModal({ connection, onClose }: { connection: Connectio
   }
 
   const submit = async () => {
-    if (!connection || !preview) return
+    if (!connection || !preview || loading) return
     setLoading(true)
     try {
       const result = await proxyApi.bulkCreate(connection, preview.valid)
       toast.success(`Imported ${result?.added ?? preview.valid.length} proxies`)
+      window.dispatchEvent(new Event('trafficbot:proxies-updated'))
       onClose()
     } catch (err) {
-      setError(String(err))
+      setError(errorMessage(err))
       setLoading(false)
     }
   }
@@ -288,6 +354,7 @@ export function BulkImportModal({ connection, onClose }: { connection: Connectio
           <button className="icon-btn" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">
+          {note && <div className="alert alert-warn" role="status">{note}</div>}
           {error && <div className="alert alert-error">{error}</div>}
 
           {!preview ? (

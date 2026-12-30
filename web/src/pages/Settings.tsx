@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { RefreshCw, Settings as SettingsIcon } from 'lucide-react'
 import { EmptyState } from '../components/EmptyState'
+import { toast } from '../components/Toast'
 import type { Connection } from '../services/control'
-import { settingsApi, type PublicSettings } from '../services/api'
+import { errorMessage, settingsApi, type PublicSettings } from '../services/api'
 
 type Row = { label: string; key: keyof PublicSettings; type: 'text' | 'bool' | 'number' }
 
@@ -88,8 +89,11 @@ export function Settings({ connection }: { connection: Connection | null }) {
       const updated = await settingsApi.update(connection, changes)
       setSettings(updated)
       setForm(null)
+      toast.success('Settings saved for the next launch')
     } catch (e) {
-      setError(String(e))
+      const message = errorMessage(e)
+      setError(message)
+      toast.error(message)
     } finally {
       setSaving(false)
     }
@@ -129,6 +133,15 @@ export function Settings({ connection }: { connection: Connection | null }) {
       )}
 
       {loading && !settings && <div className="empty-hint">Loading settings…</div>}
+
+      {!loading && !settings && !error && connection && (
+        <EmptyState
+          icon={<SettingsIcon size={32} />}
+          title="Settings could not be loaded"
+          description="The controller did not return runtime configuration. Check that you are connected to the local Control Server and try again."
+          action={<button className="btn-primary" onClick={load}>Retry</button>}
+        />
+      )}
 
       {current && (
         <div className="settings-grid">

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import App from './App'
 import { TOKEN_STORAGE_KEY } from './services/control'
@@ -38,14 +38,14 @@ function jsonResponse(body: unknown, status = 200) {
   } as Response
 }
 
-function mockFetch({ cookie = false, token = 'good-token' }: { cookie?: boolean; token?: string } = {}) {
+function mockFetch({ cookie = false, token = 'good-token', snapshotData = snapshot }: { cookie?: boolean; token?: string; snapshotData?: unknown } = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
     const headers = (init?.headers as Record<string, string> | undefined) || {}
     const cookieAuth = cookie && init?.credentials === 'include'
     const bearerAuth = headers.Authorization === `Bearer ${token}`
     if (!cookieAuth && !bearerAuth) return jsonResponse({ error: 'Unauthorized' }, 401)
-    if (url.pathname === '/api/snapshot') return jsonResponse(snapshot)
+    if (url.pathname === '/api/snapshot') return jsonResponse(snapshotData)
     if (url.pathname === '/api/campaigns' || url.pathname === '/api/metrics') return jsonResponse([])
     if (url.pathname === '/api/settings') return jsonResponse({})
     return jsonResponse({})
@@ -113,5 +113,59 @@ describe('Web dashboard automatic session flow', () => {
     render(<App />)
     expect(await screen.findByLabelText('Control token')).toBeInTheDocument()
     expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull()
+  })
+})
+
+describe('Web dashboard live Redis and automation state', () => {
+  test('shows auto-start Redis notice and clears it live when Redis reports ready', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const automation = {
+      autoRedis: true, redisManaged: true, autoWorker: true,
+      localWorker: { enabled: true, running: true, pid: 4321, restarts: 0, capacity: 2, lastExitCode: null },
+      proxyImport: { enabled: true, file: 'C:\\Users\\demo\\Desktop\\proxy.txt', imported: 2, skipped: 0, total: 2, at: null },
+      browserOpen: true,
+    }
+    const initial = {
+      ...snapshot,
+      system: { ...snapshot.system, redis: 'unavailable' },
+      automation,
+    }
+    vi.stubGlobal('fetch', mockFetch({ cookie: true, snapshotData: initial }))
+    render(<App />)
+
+    expect(await screen.findByText('Redis is starting automatically')).toBeInTheDocument()
+    expect(screen.getAllByText(/Controller is starting Redis automatically/).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Redis is unavailable')).not.toBeInTheDocument()
+    expect(screen.getByTestId('automation-card')).toBeInTheDocument()
+    expect(screen.getByText(/Running · pid 4321/)).toBeInTheDocument()
+
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
+    const ready = {
+      ...initial,
+      system: { ...initial.system, redis: 'ready', updatedAt: new Date().toISOString() },
+    }
+    act(() => {
+      sockets[sockets.length - 1].onmessage?.({ data: JSON.stringify({ type: 'snapshot', data: ready }) })
+    })
+    await waitFor(() => expect(screen.queryByText('Redis is starting automatically')).not.toBeInTheDocument())
+    expect(screen.queryByText(/Redis is unavailable/)).not.toBeInTheDocument()
+    expect(screen.getByText('Ready')).toBeInTheDocument()
+  })
+
+  test('reports unavailable Redis without auto-start and does not mark a zero-worker setup complete', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const initial = {
+      ...snapshot,
+      system: { ...snapshot.system, redis: 'unavailable' },
+    }
+    vi.stubGlobal('fetch', mockFetch({ cookie: true, snapshotData: initial }))
+    const { container } = render(<App />)
+
+    expect(await screen.findByText('Redis is unavailable')).toBeInTheDocument()
+    const workerStep = container.querySelector('[data-step="worker"]')!
+    expect(workerStep.getAttribute('data-state')).not.toBe('done')
+    expect(screen.getByRole('button', { name: /Create & run campaign/i })).toBeDisabled()
+    expect(screen.getByText(/Waiting for Redis to come online…/)).toBeInTheDocument()
+    expect(screen.queryByTestId('automation-card')).not.toBeInTheDocument()
   })
 })
